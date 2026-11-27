@@ -71,7 +71,7 @@ async function onImportFile(event: Event): Promise<void> {
         <div class="tool-row">
           <div>
             <div class="tool-title">🔔 Test Notify</div>
-            <div class="tool-sub">Send a test alert via Home Assistant</div>
+            <div class="tool-sub">Send a test alert via ntfy</div>
           </div>
           <button class="btn tool-action" :disabled="notifyBusy" @click="testNotify">
             {{ notifyBusy ? 'Sending...' : 'Send' }}

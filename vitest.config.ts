@@ -108,6 +108,7 @@ export default defineConfig({
         'apps/api/src/routes/health.ts',
         'apps/api/src/routes/portfolio.ts',
         'apps/api/src/services/portfolioCalculator.ts',
+        'apps/api/src/services/ntfyService.ts',
         'packages/shared/src/domain/**',
       ],
       reporter: ['text', 'lcov'],

@@ -907,7 +907,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send a test notification */
+        /**
+         * Send a test notification over ntfy
+         * @description Posts a test message to the configured ntfy topic. Returns 503 when
+         *     PORTFOLIO_NTFY_TOPIC is not set, and 502 when ntfy rejects the push or
+         *     cannot be reached.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -934,6 +939,20 @@ export interface paths {
                             success?: boolean;
                         };
                     };
+                };
+                /** @description ntfy rejected the push or could not be reached */
+                502: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description PORTFOLIO_NTFY_TOPIC is not configured */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
                 };
             };
         };

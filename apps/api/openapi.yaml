@@ -513,7 +513,11 @@ paths:
   /alerts/test-notify:
     post:
       tags: [Alerts]
-      summary: Send a test notification
+      summary: Send a test notification over ntfy
+      description: |
+        Posts a test message to the configured ntfy topic. Returns 503 when
+        PORTFOLIO_NTFY_TOPIC is not set, and 502 when ntfy rejects the push or
+        cannot be reached.
       requestBody:
         required: false
         content:
@@ -535,6 +539,10 @@ paths:
                 properties:
                   success:
                     type: boolean
+        '502':
+          description: ntfy rejected the push or could not be reached
+        '503':
+          description: PORTFOLIO_NTFY_TOPIC is not configured
   /config/symbols:
     get:
       tags: [Config]

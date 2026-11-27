@@ -46,7 +46,7 @@ flowchart LR
         CoinGecko[CoinGecko]
         Yahoo[Yahoo Finance]
         Exchange[ExchangeRate API]
-        HA[Home Assistant]
+        Ntfy[ntfy.sh]
     end
 
     Browser --> App
@@ -226,14 +226,14 @@ Some tables are derived read models, but they are better described as materializ
 
 There are **service modules**, but not independently deployed services.
 
-| Module                 | Responsibility                                      |
-| ---------------------- | --------------------------------------------------- |
-| `priceFetcher`         | Fetches prices, updates caches, records price ticks |
-| `historyManager`       | Periodically creates portfolio history snapshots    |
-| `portfolioCalculator`  | Pure portfolio and FIFO calculations                |
-| `analyticsService`     | Computes return, drawdown, Sharpe ratio, allocation |
-| `homeAssistantService` | Sends alert notifications                           |
-| Route modules          | HTTP API endpoints                                  |
+| Module                | Responsibility                                      |
+| --------------------- | --------------------------------------------------- |
+| `priceFetcher`        | Fetches prices, updates caches, records price ticks |
+| `historyManager`      | Periodically creates portfolio history snapshots    |
+| `portfolioCalculator` | Pure portfolio and FIFO calculations                |
+| `analyticsService`    | Computes return, drawdown, Sharpe ratio, allocation |
+| `ntfyService`         | Sends alert notifications over ntfy.sh              |
+| Route modules         | HTTP API endpoints                                  |
 
 The route and domain modules run in the web process, while scheduled price, history, and analytics work runs in the worker process. They are still part of one deployable application and share the same database file, so a database or mounted-volume failure affects both roles.
 
@@ -251,7 +251,7 @@ The external systems are actual separate services:
 - CoinGecko
 - Yahoo Finance
 - ExchangeRate API
-- Home Assistant
+- ntfy.sh
 
 The most important design lesson is that the application separates **event data**, **cached current state**, and **precomputed read models**:
 

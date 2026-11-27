@@ -198,7 +198,7 @@ docker compose -f docker-compose.local.yml up -d --build
 
 For the production host — Ubuntu, Docker and Dokploy — see
 [SERVER-SETUP.md](SERVER-SETUP.md). Alert notifications are covered by
-[HOME_ASSISTANT_SETUP.md](HOME_ASSISTANT_SETUP.md).
+[NTFY_SETUP.md](NTFY_SETUP.md).
 
 ---
 
@@ -207,7 +207,7 @@ For the production host — Ubuntu, Docker and Dokploy — see
 | Path                          | What it holds                                                         |
 | ----------------------------- | --------------------------------------------------------------------- |
 | `apps/api/src/routes/`        | the 14 Express route modules                                          |
-| `apps/api/src/services/`      | price fetching, snapshot history, analytics, Home Assistant           |
+| `apps/api/src/services/`      | price fetching, snapshot history, analytics, ntfy alerts              |
 | `apps/api/src/jobs/`          | the worker's three scheduled jobs                                     |
 | `apps/api/src/schema.ts`      | the Drizzle schema — single source of truth for `portfolio.db`        |
 | `apps/web/src/views/`         | the three Vue pages                                                   |

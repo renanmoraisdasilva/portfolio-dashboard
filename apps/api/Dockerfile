@@ -59,20 +59,21 @@ RUN npm prune --omit=dev
 # Final stage (runtime)
 FROM node:22-alpine AS runtime
 
-# `HOME_ASSISTANT_WEBHOOK_URL` is deliberately NOT set here.
+# `PORTFOLIO_NTFY_TOPIC` is deliberately NOT set here.
 #
-# It used to be, via `ARG` + `ENV` in this stage, and the CI workflow passed the
-# real webhook as a build argument. An `ENV` is persisted into the image config,
-# so every image ever pushed carries the value in plain text - `docker history`
-# and `docker inspect` both print it, and anyone who can pull the image can read
-# a Home Assistant webhook, which is a bearer secret. The image is published to
-# GHCR on every push, so this shipped the secret to a registry rather than
-# keeping it in the deployment.
+# It used to be a Home Assistant webhook, via `ARG` + `ENV` in this stage, and
+# the CI workflow passed the real webhook as a build argument. An `ENV` is
+# persisted into the image config, so every image ever pushed carries the value
+# in plain text - `docker history` and `docker inspect` both print it, and anyone
+# who can pull the image can read a Home Assistant webhook, which is a bearer
+# secret. The image is published to GHCR on every push, so this shipped the
+# secret to a registry rather than keeping it in the deployment.
 #
-# `homeAssistantService.ts` reads `process.env.HOME_ASSISTANT_WEBHOOK_URL` at
-# startup, so passing it as a runtime environment variable is exactly equivalent
-# and leaks nothing. `docker-compose.yml` forwards it; Dokploy sets it in the
-# application's environment.
+# The ntfy topic is the same kind of secret. `ntfyService.ts` reads
+# `process.env.PORTFOLIO_NTFY_TOPIC` at send time, so passing it as a runtime
+# environment variable is exactly equivalent and leaks nothing.
+# `docker-compose.yml` forwards it to both the web and worker services; Dokploy
+# sets it in the application's environment.
 #
 # The API takes no statement string and executes none, so there is no
 # arbitrary-SQL console in this image and no flag to disable one.

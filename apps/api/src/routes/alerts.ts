@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { run, all, get } from '../db';
 import { Alert } from '../models';
-import { sendHomeAssistantNotification } from '../services/homeAssistantService';
+import { sendNtfyNotification } from '../services/ntfyService';
 
 export const alertsRouter = Router();
 
@@ -134,10 +134,21 @@ alertsRouter.post('/dismiss/:alertId', async (req: Request, res: Response) => {
 alertsRouter.post('/test-notify', async (req: Request, res: Response) => {
   try {
     const { title, message } = req.body || {};
-    const t = title || 'Portfolio Test Notification';
+    const t = title || 'Portfolio test notification';
     const m = message || 'This is a test notification from portfolio-dashboard';
 
-    await sendHomeAssistantNotification(t, m);
+    const result = await sendNtfyNotification({ title: t, message: m, tags: ['test_tube'] });
+
+    if (!result.sent) {
+      if (result.reason === 'not-configured') {
+        return res.status(503).json({
+          success: false,
+          error: 'NTFY is not configured',
+          details: 'Set PORTFOLIO_NTFY_TOPIC on the server (and PORTFOLIO_NTFY_SERVER if not using ntfy.sh).',
+        });
+      }
+      return res.status(502).json({ success: false, error: 'Failed to send notification', details: result.detail });
+    }
 
     res.json({ success: true });
   } catch (err) {

@@ -95,7 +95,7 @@ export function useSettings(deps: SettingsDeps) {
   async function testNotify(message: string): Promise<string | null> {
     try {
       await request(
-        api.POST('/alerts/test-notify', { body: { title: 'Portfolio Test Notification', message } }),
+        api.POST('/alerts/test-notify', { body: { title: 'Portfolio test notification', message } }),
         'POST',
         '/alerts/test-notify',
       );

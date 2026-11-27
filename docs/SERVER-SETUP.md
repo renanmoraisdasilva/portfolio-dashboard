@@ -73,17 +73,37 @@ across redeployments.
 
 ## 4. Environment variables / secrets
 
-### HOME_ASSISTANT_WEBHOOK_URL
+### PORTFOLIO_NTFY_TOPIC
 
-The webhook URL used to send portfolio alerts to Home Assistant is a **runtime environment variable**. Set `HOME_ASSISTANT_WEBHOOK_URL` in the Dokploy application environment; `docker-compose.yml` forwards it into the container and the Node process reads it from `process.env`.
+Portfolio alerts are pushed through [ntfy.sh](https://ntfy.sh) — the same
+transport the OpenCode phone-alerts plugin uses — so one topic can ring the same
+phone from both apps. Set these **runtime environment variables** in the Dokploy
+application environment; `docker-compose.yml` forwards them to both services:
 
-It is deployment configuration, not part of the image, so it is never passed as a `--build-arg` or written into the `Dockerfile`. A webhook URL is itself the credential — anyone holding it can post to the automation — which is why it lives in the deployment environment and nowhere in the artifact.
+```dotenv
+PORTFOLIO_NTFY_TOPIC=<topic>
+PORTFOLIO_NTFY_SERVER=https://ntfy.sh
+```
 
-**To update the webhook URL**, change the value in Dokploy and redeploy. No rebuild, no new image tag, no GitHub Actions secret: `PORTFOLIO_IMAGE_TAG` keeps pointing at the same commit.
+`PORTFOLIO_NTFY_SERVER` is optional and defaults to `https://ntfy.sh`. The topic
+is the only secret: anyone holding it can push to the phone, which is why it
+lives in the deployment environment and nowhere in the artifact. The **worker**
+needs it too — the alert check runs there after each price refresh, so a topic
+set only on the web service notifies nobody.
 
-**Local development** uses `apps/api/.env` (ignored by git). Copy `apps/api/.env.example` and fill in your local HA webhook URL.
+They are deployment configuration, not part of the image, so they are never
+passed as a `--build-arg` or written into the `Dockerfile`. An `ENV` is
+persisted into the image config, and the image is published on every commit.
 
-Full details, including the payload format and troubleshooting, are in [HOME_ASSISTANT_SETUP.md](HOME_ASSISTANT_SETUP.md).
+**To rotate or change the topic**, change the value in Dokploy and redeploy. No
+rebuild, no new image tag, no GitHub Actions secret: `PORTFOLIO_IMAGE_TAG` keeps
+pointing at the same commit.
+
+**Local development** uses `apps/api/.env` (ignored by git). Copy
+`apps/api/.env.example` and fill in the topic.
+
+Full details, including the notification format and troubleshooting, are in
+[NTFY_SETUP.md](NTFY_SETUP.md).
 
 ---
 

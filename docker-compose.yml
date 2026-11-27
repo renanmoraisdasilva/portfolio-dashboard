@@ -20,7 +20,9 @@ services:
       OTEL_SERVICE_NAME: '${OTEL_SERVICE_NAME_WEB:-portfolio-web}'
       # Runtime, never a build argument: a Docker `ENV` is baked into the image
       # config and readable by anyone who can pull it. See the Dockerfile.
-      HOME_ASSISTANT_WEBHOOK_URL: '${HOME_ASSISTANT_WEBHOOK_URL:-}'
+      # The worker needs these too: it is what evaluates alerts after a refresh.
+      PORTFOLIO_NTFY_TOPIC: '${PORTFOLIO_NTFY_TOPIC:-}'
+      PORTFOLIO_NTFY_SERVER: '${PORTFOLIO_NTFY_SERVER:-https://ntfy.sh}'
     command: node apps/api/dist/web.js
     extra_hosts: *telemetry-hosts
     volumes:
@@ -43,6 +45,9 @@ services:
       <<: *telemetry-environment
       PORT: 3000
       OTEL_SERVICE_NAME: '${OTEL_SERVICE_NAME_WORKER:-portfolio-worker}'
+      # The price refresh, and therefore the alert check, runs here.
+      PORTFOLIO_NTFY_TOPIC: '${PORTFOLIO_NTFY_TOPIC:-}'
+      PORTFOLIO_NTFY_SERVER: '${PORTFOLIO_NTFY_SERVER:-https://ntfy.sh}'
     command: node apps/api/dist/worker.js
     extra_hosts: *telemetry-hosts
     volumes:

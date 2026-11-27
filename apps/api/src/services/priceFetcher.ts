@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { all, run, get } from '../db';
-import { sendAlertNotification } from './homeAssistantService';
+import { sendAlertNotification } from './ntfyService';
 import { SYMBOLS as SYMBOL_CONFIGS, getStockSymbols, getCurrencySymbols } from '../config/symbols';
 import { MIN_INTERVAL, ASSET_HISTORY_CACHE_TTL_MS } from '../config/priceFreshness';
 

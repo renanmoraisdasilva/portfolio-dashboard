@@ -97,7 +97,7 @@ flowchart LR
   end
   DB[(portfolio.db<br/>SQLite + Drizzle)]
   Worker[Worker process<br/>prices · history · analytics]
-  Providers[CoinGecko · Yahoo<br/>ExchangeRate · Home Assistant]
+  Providers[CoinGecko · Yahoo<br/>ExchangeRate · ntfy.sh]
 
   Browser -->|/api/*| Express
   Express --> Shared
@@ -170,7 +170,7 @@ decision was reached**.
 - [Architecture overview](docs/ARCHITECTURE-OVERVIEW.md) — schema, caching, processes, scaling path
 - [Backend](docs/BACKEND.md) — every route and the reasoning behind the data model
 - [Server setup](docs/SERVER-SETUP.md) — Ubuntu, Docker and Dokploy deployment
-- [Home Assistant](docs/HOME_ASSISTANT_SETUP.md) — alert notifications
+- [ntfy alerts](docs/NTFY_SETUP.md) — phone notifications for alert breaches
 - [e2e tests](e2e/README.md) — how to run them, and what not to assert
 - [Scripts](scripts/README.md) - benchmarks and the k6 load test
 

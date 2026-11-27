@@ -22,6 +22,8 @@ services:
       <<: *telemetry-environment
       PORT: 3000
       OTEL_SERVICE_NAME: portfolio-web
+      PORTFOLIO_NTFY_TOPIC: '${PORTFOLIO_NTFY_TOPIC:-}'
+      PORTFOLIO_NTFY_SERVER: '${PORTFOLIO_NTFY_SERVER:-https://ntfy.sh}'
     command: node apps/api/dist/web.js
     extra_hosts: *telemetry-hosts
     volumes:
@@ -47,6 +49,8 @@ services:
       <<: *telemetry-environment
       PORT: 3000
       OTEL_SERVICE_NAME: portfolio-worker
+      PORTFOLIO_NTFY_TOPIC: '${PORTFOLIO_NTFY_TOPIC:-}'
+      PORTFOLIO_NTFY_SERVER: '${PORTFOLIO_NTFY_SERVER:-https://ntfy.sh}'
     command: node apps/api/dist/worker.js
     extra_hosts: *telemetry-hosts
     volumes:

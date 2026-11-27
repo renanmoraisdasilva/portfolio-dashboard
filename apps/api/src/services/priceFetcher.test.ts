@@ -4,7 +4,7 @@ vi.mock('../db', () => ({
   all: vi.fn(),
 }));
 
-vi.mock('./homeAssistantService', () => ({
+vi.mock('./ntfyService', () => ({
   sendAlertNotification: vi.fn(),
 }));
 

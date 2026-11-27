@@ -61,7 +61,7 @@ apps/api/src/
     historyManager.ts      # Snapshot portfolio value every 30 min; delegates math to portfolioCalculator; exposes recomputeHistoryAt(ts)
     portfolioCalculator.ts # Binding shim: binds the shared calculator (packages/shared) to src/config/symbols.ts
     analyticsService.ts    # Batch computation of return%, drawdown, Sharpe ratio per period; stores in analytics_snapshots
-    homeAssistantService.ts # Send alert notifications via Home Assistant webhook
+    ntfyService.ts         # Send alert notifications over ntfy.sh (same topic as the OpenCode phone alerts)
     migration.ts           # Import legacy portfolio_data.json
   routes/                     # Express routers, all mounted at /api/
 apps/api/drizzle/
@@ -754,12 +754,22 @@ powershell.exe ENOENT` - a security gate that could not run on the platform
   plain text - `docker history` and `docker inspect` both print it, and the image
   is published on every commit. A webhook URL _is_ the credential: anyone holding
   it can post to the automation, and it names the internal Home Assistant host. It
-  is now a runtime environment variable, which is equivalent because
-  `homeAssistantService.ts` only reads `process.env`. The general rule: an `ARG`
+  was moved to a runtime environment variable, and the webhook has since been
+  replaced entirely by `ntfyService.ts`, which reads `process.env.PORTFOLIO_NTFY_TOPIC`
+  at send time. The ntfy topic is the same kind of bearer secret: anyone holding it
+  can push to the phone, so it too lives in the deployment environment and in
+  `apps/api/.env` (gitignored), never in the artifact or a test fixture. The
+  general rule: an `ARG`
   belongs in a build for things that change the _artifact_ (a version, a base
   image, a public URL). Anything secret belongs in the deployment's environment,
   and if a build genuinely cannot avoid a secret, build it in a later stage from
   a `RUN --mount=type=secret` rather than an `ENV`.
+- **The worker needs `PORTFOLIO_NTFY_TOPIC`, and the web service alone is not
+  enough.** The price refresh — and therefore `checkAndTriggerAlerts` — runs in
+  `worker.ts`. `docker-compose.yml` historically forwarded the Home Assistant
+  webhook only to the web service, so a production breach was evaluated and then
+  notified nobody. Both services now receive the topic; changing that wiring back
+  is a silent notification outage rather than a visible failure.
 - **The secret scan needs the full history to mean anything.** Its central check
   is whether a path like `*.db` or `.env` was _ever_ committed, which means
   walking every commit reachable from every ref. The `lint` job checks out with
