@@ -390,6 +390,22 @@ ROLLBACK` as prepared statements. That was the driver's own mechanism spelled ou
   runtime image), pins versions without carets, and forces the test runner
   through two majors.
 
+- **A root override does not reach a workspace edge, so the gaxios pin has a
+  duplicated root `devDependency`.** npm reads `overrides` only from the root
+  `package.json`, but it still does not inherit them into a dependency edge
+  declared by a workspace member. `@opentelemetry/auto-instrumentations-node`
+  lives in `apps/api` and pulls `gcp-metadata@8.1.4`, which pins `gaxios@7.1.3`;
+  that gaxios pulls `rimraf@5 -> glob@10 -> minimatch@9`, the chain behind five
+  moderate advisories. A root `"gaxios": "7.3.1"` override alone did nothing.
+  Declaring the same OTel package in the root `devDependencies` makes npm resolve
+  that subtree from the root, where the override applies. Do not remove that
+  entry or "clean up" the duplicate: `npm run audit` silently returns to five
+  findings, and the runtime image is unaffected because `apps/api` still declares
+  the package as a production dependency (verified with
+  `npm prune --omit=dev --dry-run`). The `js-beautify` entry is the same idea for
+  `@vue/test-utils`, whose `glob`/`editorconfig` were pinned to vulnerable
+  versions. `npm ci` must stay green after any lockfile edit.
+
 - **Upgrade with `npm install <pkg>@<range>`, never with `audit fix`.** Then run
   `npm run check` and the e2e suite. A `git checkout -- package.json` after an
   install also silently reverts the _declared_ version while `node_modules`
