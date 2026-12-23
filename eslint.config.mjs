@@ -83,6 +83,7 @@ export default tseslint.config(
             // loss of type-aware linting.
             'apps/api/src/*.test.ts',
             'apps/api/src/config/*.test.ts',
+            'apps/api/src/jobs/*.test.ts',
             'apps/api/src/routes/*.test.ts',
             'apps/api/src/services/*.test.ts',
             'packages/shared/src/domain/*.test.ts',

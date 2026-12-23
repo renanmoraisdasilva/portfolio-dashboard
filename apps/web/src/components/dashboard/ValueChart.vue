@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import {
+  CandlestickSeries,
   createChart,
   CrosshairMode,
+  LineSeries,
   LineStyle,
   type CandlestickData,
   type IChartApi,
@@ -44,7 +46,7 @@ function build(): void {
     },
   });
 
-  candleSeries.value = chart.value.addCandlestickSeries({
+  candleSeries.value = chart.value.addSeries(CandlestickSeries, {
     upColor: '#22c55e',
     downColor: '#ef4444',
     borderUpColor: '#22c55e',
@@ -55,7 +57,7 @@ function build(): void {
     lastValueVisible: true,
   });
 
-  projectionSeries.value = chart.value.addLineSeries({
+  projectionSeries.value = chart.value.addSeries(LineSeries, {
     color: 'rgba(0, 217, 255, 0.85)',
     lineWidth: 2,
     lineStyle: LineStyle.Dashed,

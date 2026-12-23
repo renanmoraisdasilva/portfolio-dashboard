@@ -1,5 +1,5 @@
 import { format } from 'node:util';
-import { logs, SeverityNumber } from '@opentelemetry/api-logs';
+import { logs, SeverityNumber } from '@opentelemetry/api';
 import dotenv from 'dotenv';
 import { OTLPLogExporter } from '@opentelemetry/exporter-logs-otlp-http';
 import { OTLPMetricExporter } from '@opentelemetry/exporter-metrics-otlp-http';
@@ -26,10 +26,12 @@ if (enabled) {
   const sdk = new NodeSDK({
     serviceName,
     traceExporter: exporter,
-    metricReader: new PeriodicExportingMetricReader({
-      exporter: new OTLPMetricExporter({ url: metricsEndpoint }),
-      exportIntervalMillis: 60000,
-    }),
+    metricReaders: [
+      new PeriodicExportingMetricReader({
+        exporter: new OTLPMetricExporter({ url: metricsEndpoint }),
+        exportIntervalMillis: 60000,
+      }),
+    ],
     logRecordProcessors: [new BatchLogRecordProcessor({ exporter: new OTLPLogExporter({ url: logsEndpoint }) })],
     instrumentations: [
       getNodeAutoInstrumentations({

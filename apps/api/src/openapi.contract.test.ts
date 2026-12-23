@@ -1,7 +1,7 @@
 import type { Express } from 'express';
 import fs from 'fs';
 import path from 'path';
-import yaml from 'js-yaml';
+import { load as loadYaml } from 'js-yaml';
 import { createApp, mountWebRoutes } from './app';
 
 interface Layer {
@@ -77,7 +77,7 @@ interface OperationMap {
 
 function loadSpecOperations(): OperationMap {
   const raw = fs.readFileSync(SPEC_FILE, 'utf8');
-  const doc = yaml.load(raw) as {
+  const doc = loadYaml(raw) as {
     servers?: { url: string }[];
     paths?: Record<string, Record<string, unknown>>;
   };

@@ -3,7 +3,7 @@ import path from 'path';
 import fs from 'fs';
 import cors from 'cors';
 import swaggerUi from 'swagger-ui-express';
-import yaml from 'js-yaml';
+import { load as loadYaml } from 'js-yaml';
 import { stateRouter } from './routes/state';
 import { healthRouter } from './routes/health';
 import { tradesRouter } from './routes/trades';
@@ -65,7 +65,7 @@ export function mountWebRoutes(app: Express): void {
   const openapiFile = path.resolve(__dirname, '..', 'openapi.yaml');
   try {
     const openapiRaw = fs.readFileSync(openapiFile, 'utf8');
-    const openapiDoc = yaml.load(openapiRaw);
+    const openapiDoc = loadYaml(openapiRaw);
     if (openapiDoc) {
       app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(openapiDoc));
     }

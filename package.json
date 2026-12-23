@@ -27,6 +27,8 @@
     "migrate:init": "npm run migrate:init --workspace apps/api",
     "db:migrate": "npm run db:migrate --workspace apps/api",
     "seed:local": "npm run seed:local --workspace apps/api",
+    "mock:prices": "node scripts/mock-prices.mjs",
+    "audit:data": "node scripts/audit-data.mjs",
     "db:generate": "npm run db:generate --workspace apps/api",
     "db:studio": "npm run db:studio --workspace apps/api",
     "lint": "npm run build --workspace packages/shared && eslint .",
@@ -44,7 +46,7 @@
     "node": ">=20"
   },
   "devDependencies": {
-    "@opentelemetry/auto-instrumentations-node": "^0.80.0",
+    "@opentelemetry/auto-instrumentations-node": "^0.82.0",
     "@playwright/test": "^1.63.0",
     "@vitejs/plugin-vue": "^5.2.4",
     "@vitest/coverage-v8": "^5.0.5",

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import {
+  CandlestickSeries,
   createChart,
   CrosshairMode,
   type CandlestickData,
@@ -80,7 +81,7 @@ function build(): void {
     },
   });
 
-  series.value = chart.value.addCandlestickSeries({
+  series.value = chart.value.addSeries(CandlestickSeries, {
     upColor: '#22c55e',
     downColor: '#ef4444',
     borderUpColor: '#22c55e',

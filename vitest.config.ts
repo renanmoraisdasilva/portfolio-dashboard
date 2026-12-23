@@ -93,11 +93,11 @@ export default defineConfig({
       // the subset is the gate because it can be held at 80% honestly, and the
       // whole is the measurement because it cannot.
       //
-      // **What the full number currently is, and why.** Around 31% statements, and
+      // **What the full number currently is, and why.** Around 63% statements, and
       // it is not that the tested code is bad — `packages/shared/src/domain` is at
-      // ~99.7% and `useApi.ts` at 100%. It is that the Vue single-file components
-      // read 0%, because no test mounts one: `MetricCards.vue`, `PositionsTable.vue`,
-      // every view. Those are genuinely uncovered rather than unmeasurable (the
+      // ~99.4%. It is that most Vue single-file components read 0%, because only six
+      // are mounted by a test. The rest include `MetricCards.vue`, `PositionsTable.vue`
+      // and every view. Those are genuinely uncovered rather than unmeasurable (the
       // report lists their uncovered line ranges), and they are the largest single
       // gap in the project — 4.2 in the review plan. So the number is a fair
       // measure of how much of *this* codebase is tested, and it says the next
