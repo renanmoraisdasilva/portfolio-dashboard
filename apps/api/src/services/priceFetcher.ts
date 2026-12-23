@@ -1,3 +1,4 @@
+import type { Alert } from '../models';
 import { randomUUID } from 'node:crypto';
 import { all, run, get } from '../db';
 import { sendAlertNotification } from './ntfyService';
@@ -100,6 +101,22 @@ async function fetchCoinGeckoSimple(ids: string[]) {
   return res;
 }
 
+/**
+ * Whether a Yahoo reply is priced in the asset's own currency. The fallback tickers
+ * include São Paulo listings priced in reais, and storing one as a dollar price
+ * would revalue the position and could fire alerts. A reply that states no currency
+ * is accepted, and a currency pair such as USDBRL=X has no single currency to check.
+ */
+function isInAssetCurrency(symbol: string, chartResult: { meta?: { currency?: string } }, ticker: string): boolean {
+  const config = SYMBOL_CONFIGS[symbol];
+  const currency = chartResult.meta?.currency;
+  if (!currency || config?.type === 'currency') return true;
+  const expected = config?.denominatedInBRL ? 'BRL' : 'USD';
+  if (currency === expected) return true;
+  console.warn(`Ignoring ${ticker} for ${symbol}: priced in ${currency}, expected ${expected}`);
+  return false;
+}
+
 async function fetchYahooClose(symbol: string) {
   const config = SYMBOL_CONFIGS[symbol];
   const candidates = config?.historicalFallbacks || [symbol];
@@ -116,9 +133,10 @@ async function fetchYahooClose(symbol: string) {
         }),
       );
       if (data && data.chart && data.chart.result && data.chart.result[0]) {
+        if (!isInAssetCurrency(symbol, data.chart.result[0], yf)) continue;
         const closes = data.chart.result[0].indicators.quote[0].close || [];
         for (let i = closes.length - 1; i >= 0; i--) {
-          if (closes[i] !== null && typeof closes[i] !== 'undefined') return closes[i];
+          if (closes[i] > 0) return closes[i];
         }
       }
     } catch (e) {
@@ -151,11 +169,17 @@ export async function refreshPrices(force = false) {
 
     try {
       const cgIds = Object.values(COINGECKO_IDS);
-      const cgRes = await fetchCoinGeckoSimple(cgIds);
+      const cgDue =
+        force ||
+        Object.keys(COINGECKO_IDS).some((sym) => {
+          const prev = symbolMap.get(sym);
+          return !prev || now - prev.ts >= MIN_INTERVAL;
+        });
+      const cgRes = cgDue ? await fetchCoinGeckoSimple(cgIds) : {};
       for (const sym of Object.keys(COINGECKO_IDS)) {
         const id = COINGECKO_IDS[sym];
         const price = cgRes[id] && cgRes[id].usd ? cgRes[id].usd : null;
-        if (price !== null) {
+        if (price > 0) {
           await run('INSERT OR REPLACE INTO price_cache (symbol, price, ts, meta) VALUES (?, ?, ?, ?)', [sym, price, now, null]);
           await appendPriceTick(sym, price, now, 'coingecko');
         }
@@ -184,6 +208,7 @@ export async function refreshPrices(force = false) {
           if (c === 'BRLUSD') {
             await sleep(BRLUSD_SLEEP_DELAY);
             const rate = await fetchBRLUSD();
+            if (!(rate > 0)) throw new Error(`Invalid BRL/USD rate: ${rate}`);
             await run('INSERT OR REPLACE INTO price_cache (symbol, price, ts, meta) VALUES (?, ?, ?, ?)', [c, rate, now, null]);
             await appendPriceTick(c, rate, now, 'exchangerate');
           }
@@ -217,15 +242,17 @@ export async function fetchAndCacheAssetHistory(symbol: string, days = 60) {
     days,
     interval,
   ]);
-  if (row && typeof row.ts === 'number' && now - row.ts < cacheTtl) {
+  let cached: AssetHistoryResult | null = null;
+  if (row && typeof row.ts === 'number') {
     try {
       const parsed = JSON.parse(row.data);
-      return {
+      cached = {
         labels: Array.isArray(parsed.labels) ? parsed.labels : [],
         prices: Array.isArray(parsed.prices) ? parsed.prices : [],
         ts: row.ts,
       };
     } catch (e) {}
+    if (cached && now - row.ts < cacheTtl) return cached;
   }
 
   const result: AssetHistoryResult = { labels: [], prices: [], ts: now };
@@ -269,8 +296,11 @@ export async function fetchAndCacheAssetHistory(symbol: string, days = 60) {
           }),
         );
         if (data.chart && data.chart.result && data.chart.result[0]) {
+          if (!isInAssetCurrency(symbol, data.chart.result[0], yf)) continue;
           const timestamps = data.chart.result[0].timestamp || [];
           const closes = data.chart.result[0].indicators.quote[0].close || [];
+          // An empty series is a failed fetch: caching it would blank the chart until it expires.
+          if (!closes.some((close: unknown) => typeof close === 'number')) continue;
           result.labels = timestamps.map((ts: number) => formatLabel(ts));
           result.prices = timestamps.map((_: number, idx: number) => {
             const v = closes[idx];
@@ -289,7 +319,8 @@ export async function fetchAndCacheAssetHistory(symbol: string, days = 60) {
       console.warn(
         `Yahoo history: no valid data for ${symbol} after trying candidates: ${candidates.join(', ')}; cache left unchanged`,
       );
-      return result;
+      // Old data is better than a blank chart.
+      return cached ?? result;
     }
 
     await run('INSERT OR REPLACE INTO asset_chart_cache (symbol, days, interval, ts, data) VALUES (?, ?, ?, ?, ?)', [
@@ -305,52 +336,84 @@ export async function fetchAndCacheAssetHistory(symbol: string, days = 60) {
   return result;
 }
 
-export async function checkAndTriggerAlerts() {
+/** Alerts that fired but whose notification did not go out, to try again next cycle. */
+const undelivered = new Set<string>();
+
+async function notifyAlert(alert: Alert, currentPrice: number, percentageChange: number | null): Promise<void> {
+  let delivered = false;
   try {
-    const alerts: any[] = await all('SELECT * FROM alerts WHERE is_active = 1');
-    const now = Date.now();
+    const result = await sendAlertNotification({
+      symbol: alert.symbol,
+      alert_type: alert.alert_type,
+      threshold: alert.threshold,
+      condition: alert.condition,
+      currentPrice,
+      percentageChange,
+      currency: SYMBOL_CONFIGS[alert.symbol]?.denominatedInBRL ? 'BRL' : 'USD',
+    });
+    // Not configured will not fix itself by retrying, and would only repeat the warning.
+    delivered = result.sent || result.reason === 'not-configured';
+  } catch (e) {
+    console.error(`Failed to send the notification for alert ${alert.id}`, e);
+  }
+  if (delivered) undelivered.delete(alert.id);
+  else undelivered.add(alert.id);
+}
 
-    for (const alert of alerts) {
-      const currentPriceRow = await get('SELECT price FROM price_cache WHERE symbol = ?', [alert.symbol]);
-      if (!currentPriceRow) continue;
+async function checkAlert(alert: Alert, now: number): Promise<void> {
+  const currentPriceRow = await get('SELECT price FROM price_cache WHERE symbol = ?', [alert.symbol]);
+  if (!(currentPriceRow?.price > 0)) return;
 
-      const currentPrice = currentPriceRow.price;
-      let shouldTrigger = false;
-      let previousPrice: number | null = null;
-      let percentageChange: number | null = null;
+  const currentPrice = currentPriceRow.price;
+  let shouldTrigger = false;
+  let previousPrice: number | null = null;
+  let percentageChange: number | null = null;
 
-      if (alert.alert_type === 'value') {
-        shouldTrigger = alert.condition === 'below' ? currentPrice < alert.threshold : currentPrice > alert.threshold;
-      } else if (alert.alert_type === 'percentage') {
-        previousPrice = alert.reference_price;
+  if (alert.alert_type === 'value') {
+    shouldTrigger = alert.condition === 'below' ? currentPrice < alert.threshold : currentPrice > alert.threshold;
+  } else if (alert.alert_type === 'percentage') {
+    previousPrice = alert.reference_price ?? null;
 
-        if (previousPrice) {
-          percentageChange = ((currentPrice - previousPrice) / previousPrice) * 100;
-          shouldTrigger = alert.condition === 'below' ? percentageChange < -alert.threshold : percentageChange > alert.threshold;
-        }
-      }
-
-      const alreadyTriggered = alert.triggered_at !== null && alert.triggered_at !== undefined && (alert.is_dismissed ?? 0) === 0;
-
-      if (shouldTrigger && !alreadyTriggered) {
-        await run(
-          'UPDATE alerts SET current_price = ?, previous_price = ?, percentage_change = ?, triggered_at = ?, is_dismissed = 0, dismissed_at = NULL WHERE id = ?',
-          [currentPrice, previousPrice, percentageChange, now, alert.id],
-        );
-
-        await sendAlertNotification({
-          symbol: alert.symbol,
-          alert_type: alert.alert_type,
-          threshold: alert.threshold,
-          condition: alert.condition,
-          currentPrice,
-          percentageChange,
-        });
-      } else if (!shouldTrigger && alreadyTriggered) {
-        await run('UPDATE alerts SET is_dismissed = 1, dismissed_at = ? WHERE id = ?', [now, alert.id]);
-      }
+    if (previousPrice) {
+      percentageChange = ((currentPrice - previousPrice) / previousPrice) * 100;
+      shouldTrigger = alert.condition === 'below' ? percentageChange < -alert.threshold : percentageChange > alert.threshold;
     }
+  }
+
+  // `triggered_at` stays set until the price recovers, so dismissing silences an
+  // alert for this crossing instead of bringing it back on the next cycle.
+  const alreadyTriggered = alert.triggered_at !== null && alert.triggered_at !== undefined;
+
+  if (shouldTrigger && !alreadyTriggered) {
+    await run(
+      'UPDATE alerts SET current_price = ?, previous_price = ?, percentage_change = ?, triggered_at = ?, is_dismissed = 0 WHERE id = ?',
+      [currentPrice, previousPrice, percentageChange, now, alert.id],
+    );
+    await notifyAlert(alert, currentPrice, percentageChange);
+  } else if (shouldTrigger && undelivered.has(alert.id) && !alert.is_dismissed) {
+    await notifyAlert(alert, currentPrice, percentageChange);
+  } else if (!shouldTrigger && alreadyTriggered) {
+    undelivered.delete(alert.id);
+    await run('UPDATE alerts SET is_dismissed = 1, dismissed_at = ?, triggered_at = NULL WHERE id = ?', [now, alert.id]);
+  }
+}
+
+export async function checkAndTriggerAlerts() {
+  let alerts: Alert[];
+  try {
+    alerts = await all('SELECT * FROM alerts WHERE is_active = 1');
   } catch (e) {
     console.error('Failed to check and trigger alerts', e);
+    return;
+  }
+
+  const now = Date.now();
+  for (const alert of alerts) {
+    try {
+      await checkAlert(alert, now);
+    } catch (e) {
+      // One bad alert must not stop the others being checked.
+      console.error(`Failed to check alert ${alert.id}`, e);
+    }
   }
 }

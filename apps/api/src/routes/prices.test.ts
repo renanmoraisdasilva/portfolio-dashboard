@@ -3,7 +3,7 @@ import { all } from '../db';
 import { pricesRouter } from './prices';
 import { STALE_AFTER_MS, CACHE_TTL } from '../config/priceFreshness';
 
-vi.mock('../db', () => ({ all: vi.fn() }));
+vi.mock('../db', () => ({ all: vi.fn(), get: vi.fn() }));
 
 const mockedAll = all as unknown as ReturnType<typeof vi.fn>;
 
@@ -62,6 +62,24 @@ describe('GET /api/prices — the payload', () => {
     expect(body.BTC_meta).toEqual({ source: 'coingecko' });
     expect(body.SPY).toBe(500);
     expect(body).not.toHaveProperty('SPY_meta');
+  });
+
+  test('an estimate is marked, and a live quote never is, even with its own source', async () => {
+    mockedAll.mockImplementation((sql: string) =>
+      Promise.resolve(
+        sql.includes('price_cache')
+          ? [{ symbol: 'BTC', price: 1, ts: 2, meta: '{"source":"coingecko"}' }]
+          : sql.includes('price_ticks')
+            ? [{ symbol: 'ETH', price: 3, ts: 4 }]
+            : [{ symbol: 'SOL', price: 5, time: '2026-01-01T00:00:00.000Z' }],
+      ),
+    );
+
+    const { body } = await getPrices();
+
+    expect(body.BTC_meta).toEqual({ source: 'coingecko' });
+    expect(body.ETH_meta).toEqual({ estimatedFrom: 'history' });
+    expect(body.SOL_meta).toEqual({ estimatedFrom: 'trade' });
   });
 
   test('malformed meta is skipped, not fatal', async () => {

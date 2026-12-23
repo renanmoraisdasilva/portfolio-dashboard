@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { run, get, all } from '../db';
+import { resolvePrices } from './resolvedPrices';
 import { replayFIFOLots, isBRLNonBond } from './portfolioCalculator';
 
 export const PERIODS = ['1W', '1M', '3M', '1Y', 'ALL'] as const;
@@ -359,13 +360,11 @@ export async function getLatestSnapshots(): Promise<AnalyticsSnapshot[]> {
   const allSnapshots: any[] = await all(
     'SELECT ts, v, i, p, brlusd_rate FROM portfolio_snapshots WHERE v IS NOT NULL ORDER BY ts ASC',
   );
-  const priceRows: any[] = await all('SELECT symbol, price FROM price_cache');
+  const { brlUsdRate: resolvedRate } = await resolvePrices();
   const interestRows: any[] = await all('SELECT month, currency, amount, created_at FROM interest ORDER BY created_at ASC');
 
   const now = Date.now();
-  const prices: Record<string, number> = {};
-  for (const r of priceRows) prices[r.symbol] = r.price;
-  const currentBrlUsd = prices['BRLUSD'] ?? 1;
+  const currentBrlUsd = resolvedRate ?? 1;
 
   function monthToEventTs(month: unknown, fallbackTs: number): number {
     if (typeof month !== 'string') return fallbackTs;
@@ -465,14 +464,11 @@ export async function refreshAllPeriods(): Promise<void> {
     'SELECT ts, v, i, p, brlusd_rate FROM portfolio_snapshots WHERE v IS NOT NULL ORDER BY ts ASC',
   );
   const trades: any[] = await all('SELECT * FROM trades ORDER BY time ASC');
-  const priceRows: any[] = await all('SELECT symbol, price FROM price_cache');
+  const { prices, brlUsdRate: resolvedRate } = await resolvePrices();
   const interestRows: any[] = await all('SELECT month, currency, amount, created_at FROM interest ORDER BY created_at ASC');
 
-  const prices: Record<string, number> = {};
-  for (const r of priceRows) prices[r.symbol] = r.price;
-
   const now = Date.now();
-  const currentBrlUsd = prices['BRLUSD'] ?? 1;
+  const currentBrlUsd = resolvedRate ?? 1;
 
   function monthToEventTs(month: unknown, fallbackTs: number): number {
     if (typeof month !== 'string') return fallbackTs;

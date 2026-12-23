@@ -50,8 +50,8 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
   IBIT: {
     id: 'IBIT',
     name: 'Bitcoin iShares',
-    yahooTicker: 'IBIT.SA',
-    historicalFallbacks: ['IBIT.SA', 'IBIT', 'IBIT11.SA'],
+    yahooTicker: 'IBIT',
+    historicalFallbacks: ['IBIT', 'IBIT.SA', 'IBIT11.SA'],
     type: 'stock',
   },
   IAU: {

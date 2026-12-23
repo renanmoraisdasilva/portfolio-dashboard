@@ -4,6 +4,18 @@ import { SYMBOLS } from '../config/symbols';
 import { all, get, run } from '../db';
 import { refreshPrices } from './priceFetcher';
 
+/**
+ * The rate to convert at, refusing if there is BRL to convert and no rate. The
+ * valuation counts BRL 1:1 without one, which is tolerable on a screen with a
+ * warning, but not saved into the history as if it were true.
+ */
+function requireBrlRate(rate: number | undefined, trades: Array<{ symbol: string }>, brlAmounts: number[]): number | null {
+  if (typeof rate === 'number' && rate > 0) return rate;
+  const holdsBrl = brlAmounts.some((amount) => amount !== 0) || trades.some((t) => SYMBOLS[t.symbol]?.denominatedInBRL);
+  if (holdsBrl) throw new Error('Missing BRL/USD rate; skipping history point');
+  return null;
+}
+
 export async function computeAndInsertHistoryPoint(options: { manual?: boolean; note?: string } = {}) {
   await refreshPrices();
 
@@ -12,9 +24,6 @@ export async function computeAndInsertHistoryPoint(options: { manual?: boolean; 
   for (const r of priceRows) prices[r.symbol] = r.price;
 
   const trades: any[] = await all('SELECT * FROM trades ORDER BY time ASC');
-  const brlUsdRate = prices['BRLUSD'] ?? 1;
-  const realizedFromSells = computeRealizedFromSales(trades, SYMBOLS, brlUsdRate, prices).totalUsd;
-
   const cashRow: any = await get(`
     SELECT
       COALESCE(SUM(CASE WHEN currency='BRL' THEN amount ELSE 0 END), 0) AS cashReais,
@@ -30,6 +39,10 @@ export async function computeAndInsertHistoryPoint(options: { manual?: boolean; 
   const usdMonths: any[] = await all("SELECT amount FROM interest WHERE currency = 'USD'");
   const interestBRLMonthsTotal = brlMonths.reduce((s, m) => s + (m.amount || 0), 0);
   const interestUSDMonthsTotal = usdMonths.reduce((s, m) => s + (m.amount || 0), 0);
+
+  const savedRate = requireBrlRate(prices['BRLUSD'], trades, [cash.cashReais, interestBRLMonthsTotal]);
+  const brlUsdRate = savedRate ?? 1;
+  const realizedFromSells = computeRealizedFromSales(trades, SYMBOLS, brlUsdRate, prices).totalUsd;
 
   const {
     total,
@@ -58,7 +71,7 @@ export async function computeAndInsertHistoryPoint(options: { manual?: boolean; 
   const t = new Date(ts).toISOString();
   await run(
     'INSERT INTO portfolio_snapshots (id, t, ts, v, i, p, manual, note, brlusd_rate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    [id, t, ts, total, investedNet, p, options.manual ? 1 : 0, options.note ?? null, brlUsdRate],
+    [id, t, ts, total, investedNet, p, options.manual ? 1 : 0, options.note ?? null, savedRate],
   );
   return await get('SELECT * FROM portfolio_snapshots WHERE id = ?', [id]);
 }
@@ -108,7 +121,8 @@ export async function recomputeHistoryAt(ts: number) {
   const interestBRLMonthsTotal = brlMonthsAt.reduce((s, m) => s + (m.amount || 0), 0);
   const interestUSDMonthsTotal = usdMonthsAt.reduce((s, m) => s + (m.amount || 0), 0);
 
-  const brlUsdRate = prices['BRLUSD'] ?? 1;
+  const savedRate = requireBrlRate(prices['BRLUSD'], trades, [cash.cashReais, interestBRLMonthsTotal]);
+  const brlUsdRate = savedRate ?? 1;
   const {
     total,
     investedNet,
@@ -131,6 +145,6 @@ export async function recomputeHistoryAt(ts: number) {
     v: total,
     i: investedNet,
     p,
-    brlusd_rate: brlUsdRate,
+    brlusd_rate: savedRate,
   };
 }
