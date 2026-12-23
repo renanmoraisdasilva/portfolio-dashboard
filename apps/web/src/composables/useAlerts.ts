@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue';
 import type { components } from '@portfolio-dashboard/shared';
 import { formatMoney, type SymbolClassifier } from '@portfolio-dashboard/shared';
-import { request, useApi } from './useApi';
+import { ApiError, request, useApi } from './useApi';
 
 /**
  * The dashboard's alerts: their state, their rows, and their CRUD — extracted
@@ -88,7 +88,7 @@ export function useAlerts(deps: AlertsDeps) {
       await request(api.POST('/alerts', { body }), 'POST', '/alerts');
     } catch (err) {
       console.warn('[dashboard] create alert failed:', err);
-      return 'Error: Failed to create alert';
+      return err instanceof ApiError ? err.message : 'Error: Failed to create alert';
     }
     await Promise.all([loadAlerts(), loadTriggeredAlerts()]);
     return null;
@@ -99,13 +99,14 @@ export function useAlerts(deps: AlertsDeps) {
       await request(api.DELETE('/alerts/{id}', { params: { path: { id } } }), 'DELETE', '/alerts/{id}');
     } catch (err) {
       console.warn('[dashboard] delete alert failed:', err);
-      return 'Error deleting alert';
+      return err instanceof ApiError ? err.message : 'Error deleting alert';
     }
     await Promise.all([loadAlerts(), loadTriggeredAlerts()]);
     return null;
   }
 
-  async function dismissAlert(id: string): Promise<void> {
+  /** Returns why it could not be dismissed, or null. */
+  async function dismissAlert(id: string): Promise<string | null> {
     try {
       await request(
         api.POST('/alerts/dismiss/{triggeredAlertId}', { params: { path: { triggeredAlertId: id } } }),
@@ -114,9 +115,10 @@ export function useAlerts(deps: AlertsDeps) {
       );
     } catch (err) {
       console.warn('[dashboard] dismiss alert failed:', err);
-      return;
+      return err instanceof ApiError ? err.message : 'Error dismissing alert';
     }
     await loadTriggeredAlerts().catch((err) => console.warn('[dashboard] reload triggered alerts failed:', err));
+    return null;
   }
 
   return {

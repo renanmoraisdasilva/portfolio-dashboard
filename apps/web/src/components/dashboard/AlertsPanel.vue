@@ -24,6 +24,10 @@ async function create(): Promise<void> {
     show('Please fill in all fields', 'error');
     return;
   }
+  if (parsed <= 0) {
+    show('The threshold must be greater than zero', 'error');
+    return;
+  }
   const reference = isPercentage.value ? parseFloat(referencePrice.value) : undefined;
   if (isPercentage.value && (isNaN(reference as number) || (reference as number) <= 0)) {
     show('Please enter a valid reference price for percentage-based alerts', 'error');
@@ -55,7 +59,8 @@ async function remove(id: string): Promise<void> {
 }
 
 async function dismiss(id: string): Promise<void> {
-  await store.dismissAlert(id);
+  const message = await store.dismissAlert(id);
+  if (message) show(message, 'error');
 }
 </script>
 

@@ -67,6 +67,24 @@ describe('sendNtfyNotification', () => {
 });
 
 describe('sendAlertNotification', () => {
+  it('words a BRL asset in reais, not dollars', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200, statusText: 'OK' });
+
+    await sendAlertNotification({
+      symbol: 'BOVA11',
+      alert_type: 'value',
+      threshold: 170,
+      condition: 'below',
+      currentPrice: 169.27,
+      currency: 'BRL',
+    });
+
+    const message = String(fetchMock.mock.calls[0][1].body);
+    expect(message).toContain('R$169.27');
+    expect(message).toContain('R$170.00');
+    expect(message).not.toMatch(/(^|\s)\$/);
+  });
+
   it('formats a value alert with a title and tags distinct from OpenCode alerts', async () => {
     fetchMock.mockResolvedValue({ ok: true, status: 200, statusText: 'OK' });
 

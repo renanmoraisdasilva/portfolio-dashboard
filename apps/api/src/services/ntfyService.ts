@@ -79,11 +79,13 @@ export async function sendAlertNotification(alert: {
   condition: string;
   currentPrice: number;
   percentageChange?: number | null;
+  currency?: 'USD' | 'BRL';
 }): Promise<NtfyResult> {
+  const unit = alert.currency === 'BRL' ? 'R$' : '$';
   let message = '';
 
   if (alert.alert_type === 'value') {
-    message = `${alert.symbol} is now $${alert.currentPrice.toFixed(2)} - ${alert.condition} your $${alert.threshold.toFixed(2)} target.`;
+    message = `${alert.symbol} is now ${unit}${alert.currentPrice.toFixed(2)} - ${alert.condition} your ${unit}${alert.threshold.toFixed(2)} target.`;
   } else if (alert.alert_type === 'percentage') {
     const changeStr =
       alert.percentageChange !== null && alert.percentageChange !== undefined ? alert.percentageChange.toFixed(2) : 'unknown';

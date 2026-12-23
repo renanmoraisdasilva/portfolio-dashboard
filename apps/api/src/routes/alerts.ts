@@ -3,8 +3,30 @@ import { randomUUID } from 'node:crypto';
 import { run, all, get } from '../db';
 import { Alert } from '../models';
 import { sendNtfyNotification } from '../services/ntfyService';
+import { SYMBOLS } from '../config/symbols';
 
 export const alertsRouter = Router();
+
+const isPositive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+/**
+ * Why this alert could never work as intended, if so. A negative threshold fires
+ * on almost any price, and a symbol with no prices never fires at all, so both
+ * would look like a working alert that does the wrong thing.
+ */
+function alertProblem(alert: Record<string, unknown>): string | null {
+  if (typeof alert.symbol !== 'string' || !SYMBOLS[alert.symbol.toUpperCase()]) return `Unknown symbol: ${String(alert.symbol)}`;
+  if (alert.alert_type !== 'value' && alert.alert_type !== 'percentage') return 'alert_type must be "value" or "percentage"';
+  if (alert.condition !== 'above' && alert.condition !== 'below') return 'condition must be "above" or "below"';
+  if (!isPositive(alert.threshold)) return 'threshold must be a positive number';
+  if (alert.alert_type === 'percentage' && (alert.reference_price === undefined || alert.reference_price === null)) {
+    return 'reference_price is required for percentage-based alerts';
+  }
+  if (alert.reference_price !== undefined && alert.reference_price !== null && !isPositive(alert.reference_price)) {
+    return 'reference_price must be a positive number';
+  }
+  return null;
+}
 
 alertsRouter.get('/', async (req: Request, res: Response) => {
   try {
@@ -36,17 +58,8 @@ alertsRouter.post('/', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Missing required fields: symbol, alert_type, threshold, condition' });
     }
 
-    if (!['value', 'percentage'].includes(alert_type)) {
-      return res.status(400).json({ error: 'alert_type must be "value" or "percentage"' });
-    }
-
-    if (!['above', 'below'].includes(condition)) {
-      return res.status(400).json({ error: 'condition must be "above" or "below"' });
-    }
-
-    if (alert_type === 'percentage' && reference_price === undefined) {
-      return res.status(400).json({ error: 'reference_price is required for percentage-based alerts' });
-    }
+    const problem = alertProblem(req.body);
+    if (problem) return res.status(400).json({ error: problem });
 
     const id = randomUUID();
     const now = Date.now();
@@ -71,7 +84,8 @@ alertsRouter.put('/:id', async (req: Request, res: Response) => {
 
     const updates: { field: string; value: any }[] = [];
 
-    if (symbol !== undefined) updates.push({ field: 'symbol', value: symbol.toUpperCase() });
+    if (symbol !== undefined)
+      updates.push({ field: 'symbol', value: typeof symbol === 'string' ? symbol.toUpperCase() : symbol });
     if (alert_type !== undefined) updates.push({ field: 'alert_type', value: alert_type });
     if (threshold !== undefined) updates.push({ field: 'threshold', value: threshold });
     if (condition !== undefined) updates.push({ field: 'condition', value: condition });
@@ -82,6 +96,13 @@ alertsRouter.put('/:id', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'No fields to update' });
     }
 
+    const existing = await get<Alert>('SELECT * FROM alerts WHERE id = ?', [id]);
+    if (!existing) return res.status(404).json({ error: 'Alert not found' });
+
+    // Checked as the alert will end up, since a change can break a rule by itself.
+    const problem = alertProblem({ ...existing, ...Object.fromEntries(updates.map((u) => [u.field, u.value])) });
+    if (problem) return res.status(400).json({ error: problem });
+
     const setClause = updates.map((u) => `${u.field} = ?`).join(', ');
     const values = updates.map((u) => u.value);
     values.push(id);
@@ -89,10 +110,6 @@ alertsRouter.put('/:id', async (req: Request, res: Response) => {
     await run(`UPDATE alerts SET ${setClause} WHERE id = ?`, values);
 
     const alert = await get<Alert>('SELECT * FROM alerts WHERE id = ?', [id]);
-    if (!alert) {
-      return res.status(404).json({ error: 'Alert not found' });
-    }
-
     res.json({ alert });
   } catch (err) {
     console.error('Error updating alert', err);
