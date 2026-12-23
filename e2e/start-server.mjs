@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dataDir = mkdtempSync(path.join(tmpdir(), 'portfolio-e2e-'));
+const blockNetwork = path.join(repoRoot, 'e2e', 'block-network.cjs');
 
 const env = { ...process.env, PORTFOLIO_DATA_DIR: dataDir, PORT: '3199' };
 console.log(`[e2e] data directory: ${dataDir}`);
@@ -24,7 +25,10 @@ if (seed.status !== 0) {
   process.exit(1);
 }
 
-const server = spawn(process.execPath, [path.join(repoRoot, 'apps/api/dist/web.js')], { stdio: 'inherit', env });
+const server = spawn(process.execPath, ['--require', blockNetwork, path.join(repoRoot, 'apps/api/dist/web.js')], {
+  stdio: 'inherit',
+  env,
+});
 
 const cleanUp = (code) => {
   rmSync(dataDir, { recursive: true, force: true });

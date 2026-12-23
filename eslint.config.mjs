@@ -72,6 +72,7 @@ export default tseslint.config(
             'vitest.config.ts',
             'playwright.config.ts',
             'e2e/*.ts',
+            'e2e/*.cjs',
             'scripts/*.ts',
             'apps/api/*.config.ts',
             'apps/web/*.config.ts',
