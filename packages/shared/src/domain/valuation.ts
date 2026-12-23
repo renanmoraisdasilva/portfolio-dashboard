@@ -31,6 +31,8 @@ export interface ValuationInput {
   includeCashRows?: boolean;
   includeCashInAllocation?: boolean;
   requirePrices?: boolean;
+  /** How each price in `prices` was found. A price with no source counts as live. */
+  priceSources?: Record<string, 'live' | 'history' | 'trade'>;
 }
 
 export type PositionRowKind = 'position' | 'brl-cash' | 'usd-cash';
@@ -47,6 +49,12 @@ export interface PositionRow {
   valueCurrency: Currency;
   plCurrency: Currency;
   quotedInBrl?: boolean;
+  /**
+   * Where the price came from. `history` and `trade` are estimates, `cost` means
+   * no price was known so the position is valued at cost, and `none` means there
+   * is nothing to value it with.
+   */
+  priceSource?: 'live' | 'history' | 'trade' | 'cost' | 'none';
 }
 
 export interface AllocationSlice {
@@ -141,7 +149,16 @@ export function computeValuation(input: ValuationInput): ValuationResult {
   }
 
   const nativeCost = (symbol: string): number => sum(lots[symbol].map((lot) => lot.qty * lot.price));
-  const nativeValue = (symbol: string): number => positions[symbol] * (prices[symbol] ?? 0);
+  // With no price, a position is worth what was paid for it: no gain or loss, rather than a total loss.
+  const effectivePrice = (symbol: string): number => {
+    if (prices[symbol] > 0) return prices[symbol];
+    return positions[symbol] > 0 ? nativeCost(symbol) / positions[symbol] : 0;
+  };
+  const priceSourceOf = (symbol: string): NonNullable<PositionRow['priceSource']> => {
+    if (prices[symbol] > 0) return input.priceSources?.[symbol] ?? 'live';
+    return effectivePrice(symbol) > 0 ? 'cost' : 'none';
+  };
+  const nativeValue = (symbol: string): number => positions[symbol] * effectivePrice(symbol);
   const toUSD = (symbol: string, amount: number): number => (isBRLNonBond(symbol) ? brlToUSD(amount, rate) : amount);
 
   let invested = 0;
@@ -164,7 +181,8 @@ export function computeValuation(input: ValuationInput): ValuationResult {
   const rows: PositionRow[] = openSymbols.map((symbol) => {
     const qty = positions[symbol];
     const cost = nativeCost(symbol);
-    const current = prices[symbol] ?? 0;
+    const current = effectivePrice(symbol);
+    const priceSource = priceSourceOf(symbol);
 
     if (isBRLBond(symbol)) {
       const costBRL = cost / rate;
@@ -184,6 +202,7 @@ export function computeValuation(input: ValuationInput): ValuationResult {
         valueCurrency: 'BRL' as const,
         plCurrency: 'BRL' as const,
         quotedInBrl: typeof metaBRL === 'number',
+        priceSource,
       };
     }
 
@@ -201,6 +220,7 @@ export function computeValuation(input: ValuationInput): ValuationResult {
         plPct: cost > 0 ? (pl / cost) * 100 : 0,
         valueCurrency: 'BRL' as const,
         plCurrency: 'BRL' as const,
+        priceSource,
       };
     }
 
@@ -217,6 +237,7 @@ export function computeValuation(input: ValuationInput): ValuationResult {
       plPct: cost > 0 ? (pl / cost) * 100 : 0,
       valueCurrency: 'USD' as const,
       plCurrency: 'USD' as const,
+      priceSource,
     };
   });
 
@@ -251,8 +272,10 @@ export function computeValuation(input: ValuationInput): ValuationResult {
     }
   }
 
-  const labels = [...openSymbols];
-  const slices = openSymbols.map((s) => toUSD(s, nativeValue(s)));
+  // A position with nothing to value it with has no place in the chart, not a slice of zero.
+  const valuedSymbols = openSymbols.filter((s) => priceSourceOf(s) !== 'none');
+  const labels = [...valuedSymbols];
+  const slices = valuedSymbols.map((s) => toUSD(s, nativeValue(s)));
   if (input.includeCashInAllocation) {
     if (cash.cashReais > 0) {
       labels.push('BRL');
@@ -270,7 +293,7 @@ export function computeValuation(input: ValuationInput): ValuationResult {
     pct: allocationTotal > 0 ? (slices[i] / allocationTotal) * 100 : 0,
   }));
 
-  const plByAsset = openSymbols.map((symbol) => ({
+  const plByAsset = valuedSymbols.map((symbol) => ({
     symbol,
     pl: toUSD(symbol, nativeValue(symbol) - nativeCost(symbol)),
   }));

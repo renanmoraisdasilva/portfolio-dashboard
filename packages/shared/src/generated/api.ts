@@ -310,6 +310,13 @@ export interface paths {
                         };
                     };
                 };
+                /** @description Refused because the entry belongs to a trade, or later spending relies on it */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         options?: never;
@@ -1417,6 +1424,13 @@ export interface paths {
                     };
                     content?: never;
                 };
+                /** @description Refused because a later sale needs this buy, or later spending relies on this sale's proceeds */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
             };
         };
         options?: never;
@@ -1584,10 +1598,12 @@ export interface components {
         };
         TradeCreate: components["schemas"]["Trade"] & {
             /**
-             * @description Which cash balance the trade is settled against
+             * @description Which cash balance the trade is settled against. Crypto can use either. Other assets use their own currency.
              * @enum {string}
              */
             cashSource?: "USD" | "BRL";
+            /** @description The exact amount moved, in the cash source's currency, when that differs from the price's currency. Without it, the BRL/USD rate on the trade's date is used. */
+            cashAmount?: number;
         };
         TradeCreateResponse: {
             trade?: components["schemas"]["Trade"];
@@ -1696,6 +1712,11 @@ export interface components {
                 value: number;
                 pl: number;
                 plPct: number;
+                /**
+                 * @description Where the price came from. history and trade are estimates, cost values the position at what was paid, and none means nothing is known.
+                 * @enum {string}
+                 */
+                priceSource?: "live" | "history" | "trade" | "cost" | "none";
                 /** @enum {string} */
                 valueCurrency: "BRL" | "USD";
                 /** @enum {string} */

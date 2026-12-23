@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { formatMoney, formatSigned } from './money';
+import { formatMoney, formatSigned, parseMoney } from './money';
 
 describe('formatSigned', () => {
   test('adds an explicit + to a positive amount', () => {
@@ -56,5 +56,50 @@ describe('formatMoney memoisation', () => {
     expect(formatMoney(1234.56, 'BRL')).not.toBe(formatMoney(1234.56, 'USD'));
     expect(formatMoney(1234.56, 'BRL')).toContain(',56');
     expect(formatMoney(1234.56, 'USD')).toContain('.56');
+  });
+});
+
+describe('parseMoney, reading what a person typed', () => {
+  test.each([
+    ['1000,50', 1_000.5],
+    ['1.000,50', 1_000.5],
+    ['R$ 1.000,50', 1_000.5],
+    ['-1.000,50', -1_000.5],
+    ['10.000', 10_000],
+    ['1.000.000', 1_000_000],
+    ['1.000.000,25', 1_000_000.25],
+    ['1000', 1_000],
+    ['+1000', 1_000],
+    ['1000.50', 1_000.5],
+    ['1.5', 1.5],
+    ['0,5', 0.5],
+  ])('in BRL, %s is %d', (typed, expected) => {
+    expect(parseMoney(typed, 'BRL')).toBe(expected);
+  });
+
+  test.each([
+    ['1000.50', 1_000.5],
+    ['1,000.50', 1_000.5],
+    ['$1,000.50', 1_000.5],
+    ['-1,000.50', -1_000.5],
+    ['10,000', 10_000],
+    ['1,000,000', 1_000_000],
+    ['1000', 1_000],
+    ['+1000', 1_000],
+    ['1000,50', 1_000.5],
+    ['0.5', 0.5],
+  ])('in USD, %s is %d', (typed, expected) => {
+    expect(parseMoney(typed, 'USD')).toBe(expected);
+  });
+
+  test.each(['', 'abc', '-', '.', ','])('%j is zero, not NaN', (typed) => {
+    expect(parseMoney(typed, 'BRL')).toBe(0);
+    expect(parseMoney(typed, 'USD')).toBe(0);
+  });
+
+  test.each(['USD', 'BRL'] as const)('what formatMoney writes reads back the same in %s', (currency) => {
+    for (const value of [0.5, 12.34, 999.99, 1_000, 1_234.56, 1_000_000.25]) {
+      expect(parseMoney(formatMoney(value, currency), currency)).toBe(value);
+    }
   });
 });

@@ -13,6 +13,8 @@ export interface SymbolClassifier {
   isBRLAsset(this: void, symbol: string): boolean;
   isBRLNonBond(this: void, symbol: string): boolean;
   isBRLBond(this: void, symbol: string): boolean;
+  /** The balances a trade in this asset can settle against. The first is the default. */
+  cashSourcesFor(this: void, symbol: string): Currency[];
 }
 
 export function createSymbolClassifier(symbols: SymbolMap): SymbolClassifier {
@@ -21,6 +23,7 @@ export function createSymbolClassifier(symbols: SymbolMap): SymbolClassifier {
     isBRLAsset,
     isBRLNonBond: (symbol) => isBRLAsset(symbol) && symbols[symbol]?.type !== 'bond',
     isBRLBond: (symbol) => isBRLAsset(symbol) && symbols[symbol]?.type === 'bond',
+    cashSourcesFor: (symbol) => (symbols[symbol]?.type === 'crypto' ? ['USD', 'BRL'] : isBRLAsset(symbol) ? ['BRL'] : ['USD']),
   };
 }
 
@@ -68,10 +71,14 @@ export function parseMoney(str: number | string | null | undefined, currency: Cu
     .replace(/\s/g, '')
     .replace(/[^0-9,.-]/g, '');
   if (cleaned === '') return 0;
-  if (currency === 'BRL') {
-    const normalized = cleaned.replace(/\./g, '').replace(/,/g, '.');
-    return parseFloat(normalized) || 0;
+  // The separator a currency uses for decimals, and the one it groups thousands with.
+  const [decimal, group] = currency === 'BRL' ? [',', '.'] : ['.', ','];
+  // With only the grouping separator present, it is a decimal point unless every group
+  // after it has exactly three digits: `1000.50` in BRL is not 100050, and `10.000` is 10000.
+  const isGrouping = new RegExp(`^-?\\d{1,3}(\\${group}\\d{3})+$`).test(cleaned);
+  const hasOnlyGroupSeparator = cleaned.includes(group) && !cleaned.includes(decimal);
+  if (hasOnlyGroupSeparator && !isGrouping && cleaned.split(group).length === 2) {
+    return parseFloat(cleaned.replace(group, '.')) || 0;
   }
-  const normalized = cleaned.replace(/,/g, '');
-  return parseFloat(normalized) || 0;
+  return parseFloat(cleaned.split(group).join('').replace(decimal, '.')) || 0;
 }

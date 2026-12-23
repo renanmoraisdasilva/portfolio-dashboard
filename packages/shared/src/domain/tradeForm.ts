@@ -64,6 +64,31 @@ export interface TradeFormContext {
 }
 
 /** The currency the price field shows for this symbol. */
+/**
+ * Today as a date input holds it: `YYYY-MM-DD` in the local timezone.
+ * `toISOString` gives the UTC day, which in Brazil is already tomorrow by 21:00.
+ */
+export function localDateString(now: Date = new Date()): string {
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${now.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * The timestamp for a trade dated `date`, or null if that date has not happened
+ * yet. A past date keeps the current time of day, so trades entered for the same
+ * day stay in the order they were entered.
+ */
+export function tradeTimeFromDate(date: string, now: Date = new Date()): string | null {
+  if (!date) return now.toISOString();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match || date > localDateString(now)) return null;
+  const [year, month, day] = match.slice(1).map(Number);
+  const time = new Date(now);
+  time.setFullYear(year, month - 1, day);
+  return time.toISOString();
+}
+
 export function displayCurrencyOf(symbol: string, classifier: SymbolClassifier): Currency {
   return classifier.isBRLAsset(symbol) ? 'BRL' : 'USD';
 }
@@ -137,22 +162,60 @@ export function computeTotal(qty: number, displayPrice: number, ctx: TradeFormCo
 }
 
 /** The inverse of `computeTotal`, for a total typed by hand. `''` when it cannot be derived. */
-export function computeQtyFromTotal(text: string, displayPrice: number, ctx: TradeFormContext): string {
+export function computeQtyFromTotal(text: string, displayPrice: number, ctx: TradeFormContext, decimals = 4): string {
   const total = parseMoney(text, ctx.cashSource);
   if (!(total > 0) || !(displayPrice > 0)) return '';
   const currency = displayCurrencyOf(ctx.symbol, ctx.classifier);
   const native = convert(total, ctx.cashSource, currency, ctx.brlUsdRate);
   if (native === null) return '';
-  return String(+(native / displayPrice).toFixed(4));
+  return String(+(native / displayPrice).toFixed(decimals));
+}
+
+export type TradeField = 'qty' | 'price' | 'total';
+
+/** The fields the user set, most recent first, after setting `field` to `text`. Emptying a field unsets it. */
+export function editTradeField(edited: readonly TradeField[], field: TradeField, text: string): TradeField[] {
+  const others = edited.filter((f) => f !== field);
+  return text.trim() ? [field, ...others].slice(0, 2) : others;
+}
+
+/**
+ * The field to calculate. The last two the user set are the truth, and the third
+ * follows. With one, a total buys at the quoted price, and a quantity or price
+ * gives a total. A quoted or calculated value never counts as set.
+ */
+export function calculatedTradeField(edited: readonly TradeField[]): TradeField {
+  if (edited.length < 2) return edited[0] === 'total' ? 'qty' : 'total';
+  return (['qty', 'price', 'total'] as const).find((f) => !edited.includes(f)) as TradeField;
+}
+
+/** The price implied by a total and a quantity, in the currency the price is shown in. */
+export function computePriceFromTotal(text: string, qty: number, ctx: TradeFormContext): string {
+  const total = parseMoney(text, ctx.cashSource);
+  // A typed total of zero means a price of zero, and must not fall back to the market price.
+  if (total === 0 && /\d/.test(text) && qty > 0) return '0';
+  if (!(total > 0) || !(qty > 0)) return '';
+  const currency = displayCurrencyOf(ctx.symbol, ctx.classifier);
+  const native = convert(total, ctx.cashSource, currency, ctx.brlUsdRate);
+  if (native === null) return '';
+  return String(+(native / qty).toFixed(8));
 }
 
 /** Quantity for a slider position: a share of the cash balance, or of the position when selling. */
 export function computeQtyFromPct(pct: number, displayPrice: number, ctx: TradeFormContext): number {
   if (!(pct > 0) || !(displayPrice > 0)) return 0;
-  if (ctx.side === 'sell') return +((ctx.positionQty * pct) / 100).toFixed(4);
+  if (ctx.side === 'sell') {
+    // Exact at 100%: rounding a holding up would ask to sell more than is held.
+    if (pct === 100) return ctx.positionQty;
+    const qty = +((ctx.positionQty * pct) / 100).toFixed(4);
+    return pct < 100 ? Math.min(qty, ctx.positionQty) : qty;
+  }
   const available = availableInDisplayCurrency(ctx);
   if (available === null) return 0;
-  return +((available * (pct / 100)) / displayPrice).toFixed(4);
+  // Never round up: that would cost more than the cash it was a share of.
+  const exact = (available * (pct / 100)) / displayPrice;
+  const qty = +exact.toFixed(4);
+  return qty > exact ? +(qty - 0.0001).toFixed(4) : qty;
 }
 
 /**
@@ -163,10 +226,12 @@ export function computeQtyFromPct(pct: number, displayPrice: number, ctx: TradeF
  * forward direction divided by.
  */
 export function computePctFromQty(qty: number, displayPrice: number, ctx: TradeFormContext): number {
-  if (!(qty > 0) || !(displayPrice > 0)) return 0;
+  if (!(qty > 0)) return 0;
+  // A share of a position does not depend on the price, which may be zero on a sale.
   if (ctx.side === 'sell') {
     return ctx.positionQty > 0 ? Math.min(100, Math.max(0, Math.round((qty / ctx.positionQty) * 100))) : 0;
   }
+  if (!(displayPrice > 0)) return 0;
   const available = availableInDisplayCurrency(ctx);
   if (available === null || !(available > 0)) return 0;
   const pct = Math.round(((qty * displayPrice) / available) * 100);

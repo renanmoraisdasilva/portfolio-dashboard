@@ -429,10 +429,50 @@ describe('degenerate inputs', () => {
     expect(row?.plPct).toBe(0);
   });
 
-  test('an open position with no price is valued at zero, not at NaN', () => {
-    const result = valuation({ trades: [{ symbol: 'GHOST', side: 'buy', qty: 2, price: 5 }], prices: {} });
+  test('an open position with no price is valued at what was paid, not at zero', () => {
+    const result = valuation({ trades: [{ symbol: 'GHOST', side: 'buy', qty: 2, price: 5 }], prices: { BRLUSD: 0.2 } });
     const row = result.rows.find((r) => r.symbol === 'GHOST');
-    expect(row).toMatchObject({ currentPrice: 0, value: 0, pl: -10, plPct: -100 });
+    expect(row).toMatchObject({ currentPrice: 5, value: 10, pl: 0, plPct: 0, priceSource: 'cost' });
+    expect(result.unrealized).toBe(0);
+    expect(result.allocation[0]).toMatchObject({ label: 'GHOST', value: 10 });
+  });
+
+  test('a price of zero counts as no price', () => {
+    const result = valuation({ trades: [{ symbol: 'BTC', side: 'buy', qty: 1, price: 10 }], prices: { BTC: 0, BRLUSD: 0.2 } });
+    expect(result.rows[0]).toMatchObject({ value: 10, priceSource: 'cost' });
+  });
+
+  test('with nothing to value it with, a position is marked, and left out of the charts', () => {
+    const result = valuation({ trades: [{ symbol: 'GHOST', side: 'buy', qty: 2, price: null }], prices: { BRLUSD: 0.2 } });
+    expect(result.rows.find((r) => r.symbol === 'GHOST')?.priceSource).toBe('none');
+    expect(result.allocation).toEqual([]);
+    expect(result.plByAsset).toEqual([]);
+  });
+
+  test('a price says where it came from', () => {
+    const result = valuation({
+      trades: [{ symbol: 'BTC', side: 'buy', qty: 1, price: 10 }],
+      prices: { BTC: 20, BRLUSD: 0.2 },
+      priceSources: { BTC: 'trade' },
+    });
+    expect(result.rows[0].priceSource).toBe('trade');
+    expect(
+      valuation({ trades: [{ symbol: 'BTC', side: 'buy', qty: 1, price: 10 }], prices: { BTC: 20, BRLUSD: 0.2 } }).rows[0]
+        .priceSource,
+    ).toBe('live');
+  });
+
+  test('a fully sold position leaves no row, despite floating-point residue', () => {
+    const result = valuation({
+      trades: [
+        { symbol: 'BTC', side: 'buy', qty: 0.0562, price: 10 },
+        { symbol: 'BTC', side: 'buy', qty: 0.01, price: 10 },
+        { symbol: 'BTC', side: 'sell', qty: 0.0662, price: 10 },
+      ],
+      prices: { BTC: 20, BRLUSD: 0.2 },
+    });
+    expect(result.rows.filter((r) => r.symbol === 'BTC')).toEqual([]);
+    expect(result.positions.BTC).toBe(0);
   });
 
   test('a zero BRL rate falls back to 1:1 rather than zeroing the BRL side', () => {
@@ -457,14 +497,6 @@ describe('degenerate inputs', () => {
     });
     expect(result.rows.find((r) => r.kind === 'brl-cash')?.plPct).toBe(0);
     expect(result.rows.find((r) => r.kind === 'usd-cash')?.plPct).toBe(0);
-  });
-
-  test('allocation percentages are zero when every slice is worth nothing', () => {
-    const result = valuation({
-      trades: [{ symbol: 'BTC', side: 'buy', qty: 1, price: 10 }],
-      prices: { BTC: 0, BRLUSD: 0.2 },
-    });
-    expect(result.allocation).toEqual([{ label: 'BTC', value: 0, pct: 0 }]);
   });
 
   test('a trade with a null price is treated the same as one with no price', () => {
@@ -527,8 +559,7 @@ describe('computeValuation requirePrices', () => {
     ).not.toThrow();
   });
 
-  test('the flag is opt-in: the dashboard path still values a missing price at zero', () => {
-    const result = valuation({ prices: { SPY: 500, BRLUSD: 0.18 } });
-    expect(result.total).toBeCloseTo(5_000, 8);
+  test('the flag is opt-in: the dashboard path values a missing price at cost instead of refusing', () => {
+    expect(() => valuation({ prices: { SPY: 500, BRLUSD: 0.18 } })).not.toThrow();
   });
 });

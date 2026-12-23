@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'vitest';
 import { createSymbolClassifier, formatMoney, parseMoney, type SymbolMap } from './money';
 import {
+  calculatedTradeField,
+  editTradeField,
+  type TradeField,
   computePctFromQty,
   computeQtyFromPct,
   computeQtyFromTotal,
@@ -14,6 +17,8 @@ import {
   parseDisplayPrice,
   type TradeFormContext,
   type TradePriceMetaMap,
+  localDateString,
+  tradeTimeFromDate,
 } from './tradeForm';
 
 const SYMBOLS: SymbolMap = {
@@ -76,11 +81,11 @@ describe('the display currency', () => {
     }
   });
 
-  test('formatting a BRL price as USD and reading it back as BRL inflates it 100x', () => {
+  test('a BRL price formatted as USD and read back as BRL is not inflated 100x', () => {
     // What `syncPriceToSymbol` in the simulator did before this module existed:
     // 169.27 was written as $169.27 and parsed as pt-BR, so the dots came out as
     // thousands separators and the price became R$16.927,00.
-    expect(parseMoney(formatMoney(169.27, 'USD'), 'BRL')).toBeCloseTo(16_927, 6);
+    expect(parseMoney(formatMoney(169.27, 'USD'), 'BRL')).toBeCloseTo(169.27, 6);
     expect(parseDisplayPrice(formatDisplayPrice(169.27, 'BOVA11', classifier), 'BOVA11', classifier)).toBeCloseTo(169.27, 6);
   });
 });
@@ -256,5 +261,84 @@ describe('convertCashInput', () => {
     expect(convertCashInput('abc', 'USD', 'BRL', RATE)).toBe('abc');
     expect(convertCashInput('0', 'USD', 'BRL', RATE)).toBe('0');
     expect(convertCashInput('100', 'USD', 'BRL', 0)).toBe('100');
+  });
+});
+
+describe('selling with the slider', () => {
+  test('Max sells the exact holding, and no share can exceed it', () => {
+    const c = ctx({ side: 'sell', positionQty: 0.12345678 });
+    expect(computeQtyFromPct(100, 100, c)).toBe(0.12345678);
+    expect(computeQtyFromPct(99.99, 100, c)).toBeLessThanOrEqual(0.12345678);
+  });
+});
+
+describe('buying with the slider', () => {
+  test('Max never costs more than the cash available', () => {
+    const c = ctx({ side: 'buy', cashSource: 'USD', cashUsd: 100 });
+    for (const price of [3, 7, 11, 13, 33.33, 60_000]) {
+      expect(computeQtyFromPct(100, price, c) * price).toBeLessThanOrEqual(100);
+    }
+  });
+});
+
+describe('which field is calculated', () => {
+  const edit = (...steps: Array<[TradeField, string]>) =>
+    steps.reduce<TradeField[]>((edited, [field, text]) => editTradeField(edited, field, text), []);
+
+  test('the third field follows the last two set', () => {
+    expect(calculatedTradeField(edit(['qty', '1'], ['price', '2']))).toBe('total');
+    expect(calculatedTradeField(edit(['qty', '1'], ['total', '2']))).toBe('price');
+    expect(calculatedTradeField(edit(['price', '1'], ['total', '2']))).toBe('qty');
+    expect(calculatedTradeField(edit(['qty', '1'], ['price', '2'], ['total', '3']))).toBe('qty');
+  });
+
+  test('setting a field again keeps the other', () => {
+    expect(calculatedTradeField(edit(['qty', '1'], ['total', '2'], ['total', '3']))).toBe('price');
+  });
+
+  test('with one set, a total gives the quantity and anything else gives the total', () => {
+    expect(calculatedTradeField(edit(['total', '1']))).toBe('qty');
+    expect(calculatedTradeField(edit(['qty', '1']))).toBe('total');
+    expect(calculatedTradeField(edit(['price', '1']))).toBe('total');
+    expect(calculatedTradeField([])).toBe('total');
+  });
+
+  test('emptying a field unsets it', () => {
+    expect(edit(['qty', '1'], ['total', '2'], ['qty', '  '])).toEqual(['total']);
+  });
+});
+
+describe('the trade date', () => {
+  // Built from local parts, so these hold in every timezone the suite runs in.
+  const evening = new Date(2026, 11, 23, 22, 30, 15);
+
+  test('today is the local day, not the UTC one', () => {
+    expect(localDateString(evening)).toBe('2026-12-23');
+    expect(localDateString(new Date(2026, 0, 5, 0, 0, 1))).toBe('2026-01-05');
+  });
+
+  test('a past date keeps the time of day, so same-day trades stay in entry order', () => {
+    const first = tradeTimeFromDate('2026-01-15', evening) as string;
+    const second = tradeTimeFromDate('2026-01-15', new Date(2026, 11, 23, 22, 31, 0)) as string;
+
+    const parsed = new Date(first);
+    expect([parsed.getFullYear(), parsed.getMonth(), parsed.getDate()]).toEqual([2026, 0, 15]);
+    expect(parsed.getHours()).toBe(22);
+    expect(second > first).toBe(true);
+  });
+
+  test('today, or no date at all, is the current moment', () => {
+    expect(tradeTimeFromDate('2026-12-23', evening)).toBe(evening.toISOString());
+    expect(tradeTimeFromDate('', evening)).toBe(evening.toISOString());
+  });
+
+  test('a future or malformed date has no timestamp', () => {
+    expect(tradeTimeFromDate('2026-12-24', evening)).toBeNull();
+    expect(tradeTimeFromDate('not-a-date', evening)).toBeNull();
+  });
+
+  test('a date on the 31st is not rolled by a shorter current month', () => {
+    const parsed = new Date(tradeTimeFromDate('2026-01-31', new Date(2026, 1, 10, 9, 0, 0)) as string);
+    expect([parsed.getMonth(), parsed.getDate()]).toEqual([0, 31]);
   });
 });

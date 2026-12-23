@@ -198,6 +198,8 @@ paths:
           schema:
             type: string
       responses:
+        '409':
+          description: Refused because the entry belongs to a trade, or later spending relies on it
         '200':
           description: Entry deleted, with recomputed totals
           content:
@@ -786,6 +788,8 @@ paths:
           schema:
             type: string
       responses:
+        '409':
+          description: Refused because a later sale needs this buy, or later spending relies on this sale's proceeds
         '204':
           description: Deleted
 components:
@@ -1091,11 +1095,15 @@ components:
       allOf:
         - $ref: '#/components/schemas/Trade'
         - type: object
+          required: [price]
           properties:
             cashSource:
               type: string
               enum: [USD, BRL]
-              description: Which cash balance the trade is settled against
+              description: Which cash balance the trade is settled against. Crypto can use either. Other assets use their own currency.
+            cashAmount:
+              type: number
+              description: The exact amount moved, in the cash source's currency, when that differs from the price's currency. Without it, the BRL/USD rate on the trade's date is used.
     TradeCreateResponse:
       type: object
       properties:
@@ -1301,6 +1309,10 @@ components:
                 type: number
               plPct:
                 type: number
+              priceSource:
+                type: string
+                enum: [live, history, trade, cost, none]
+                description: Where the price came from. history and trade are estimates, cost values the position at what was paid, and none means nothing is known.
               valueCurrency:
                 type: string
                 enum: [BRL, USD]
