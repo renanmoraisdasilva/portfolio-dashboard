@@ -70,12 +70,17 @@ test.describe('portfolio dashboard', () => {
     await page.getByRole('button', { name: 'Add Trade' }).click();
 
     await expect(tradeRows).toHaveCount(15);
+    await expect(page.locator('.toast', { hasText: 'Trade recorded' })).toHaveClass(/success/);
     await expect(tradeRows.last()).toContainText('BTC');
     await expect(tradeRows.last()).toContainText('0.01');
 
     await expect(page.locator('.card', { hasText: 'Current Positions' }).locator('tbody tr', { hasText: 'BTC' })).toBeVisible();
 
     await expect(page.locator('.balance-value').filter({ hasText: '$12,490.00' })).toBeVisible();
+
+    // Straight away, not on the next 60-second refresh.
+    const btcRow = page.locator('.card', { hasText: 'Current Positions' }).locator('tbody tr', { hasText: 'BTC' }).first();
+    await expect(btcRow).toContainText('0.0762');
   });
 
   test('the simulation and analytics pages render without a console error', async ({ page }) => {
@@ -182,4 +187,236 @@ test('a backup that is not an object is refused before any table is touched', as
   expect(response.status()).toBe(400);
   expect((await response.json()).problems).toEqual([{ table: '(payload)', index: null, reason: 'must be a JSON object' }]);
   expect((await request.post('/api/state/import', { data: {} })).status()).toBe(200);
+});
+
+test('a price typed while the page is still loading is the price that gets recorded', async ({ page, request }) => {
+  // Hold back what redraws the form, so the typing lands before it on any machine.
+  await page.route(/\/api\/(cash|config\/symbols)(\?|$)/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    await route.continue();
+  });
+
+  await page.goto('/', { waitUntil: 'commit' });
+  const price = page.locator('.trade-grid .stepper input[placeholder="0.00"]');
+  await price.waitFor();
+  await page.locator('.trade-grid input[placeholder="0.0000"]').fill('0.01');
+  await price.fill('1000');
+  // `load()` fills the date once it finishes, and that is the redraw to survive.
+  await expect(page.locator('.trade-grid input[type="date"]')).not.toHaveValue('');
+  await expect(price).toHaveValue('1000');
+
+  const [post] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Add Trade' }).click(),
+  ]);
+  const { trade } = await post.json();
+  expect(trade.price).toBe(1000);
+
+  expect((await request.delete(`/api/trades/${trade.id}`)).status()).toBe(204);
+});
+
+test.describe('the trade date, in a browser behind UTC', () => {
+  test.use({ timezoneId: 'America/Sao_Paulo' });
+
+  test('a back-dated trade keeps its date on the trade and on its cash entry', async ({ page, request }) => {
+    // The seed dates its opening balance today, so the cash has to exist on that date first.
+    const deposit = await request
+      .post('/api/cash/entries', { data: { currency: 'USD', amount: 100, ts: Date.parse('2026-01-01T12:00:00.000Z') } })
+      .then((r) => r.json());
+
+    await page.goto('/');
+    const date = page.locator('.trade-grid input[type="date"]');
+    await expect(date).not.toHaveValue('');
+
+    await date.fill('2026-01-15');
+    await page.locator('.trade-grid input[placeholder="0.0000"]').fill('0.01');
+    await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('1000');
+    const [post] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
+      page.getByRole('button', { name: 'Add Trade' }).click(),
+    ]);
+    const { trade, cashEntry } = await post.json();
+
+    const local = (value: string | number) =>
+      page.evaluate((v) => {
+        const d = new Date(v);
+        return [d.getFullYear(), d.getMonth() + 1, d.getDate()];
+      }, value);
+    expect(await local(trade.time)).toEqual([2026, 1, 15]);
+    expect(await local(cashEntry.ts)).toEqual([2026, 1, 15]);
+
+    expect((await request.delete(`/api/trades/${trade.id}`)).status()).toBe(204);
+    expect((await request.delete(`/api/cash/entries/${deposit.entry.id}`)).ok()).toBe(true);
+  });
+});
+
+test('the form refuses selling more than is held, and keeps what was typed', async ({ page, request }) => {
+  const tradesBefore = (await request.get('/api/trades').then((r) => r.json())).length;
+  await page.goto('/');
+  await expect(page.locator('.trade-grid input[type="date"]')).not.toHaveValue('');
+
+  await page.locator('button.chip', { hasText: 'Sell' }).first().click();
+  const qty = page.locator('.trade-grid input[placeholder="0.0000"]');
+  await qty.fill('1000');
+  await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('60000');
+  const [post] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Add Trade' }).click(),
+  ]);
+
+  expect(post.status()).toBe(409);
+  await expect(page.locator('.toast', { hasText: 'Cannot sell 1000 BTC' })).toHaveClass(/error/);
+  await expect(qty).toHaveValue('1000');
+  expect((await request.get('/api/trades').then((r) => r.json())).length).toBe(tradesBefore);
+});
+
+test('a buy is refused when the cash was not there on its date, until it is recorded', async ({ request }) => {
+  const buy = { symbol: 'BTC', side: 'buy', qty: 0.01, price: 1000, time: '2026-01-15T15:00:00.000Z' };
+
+  const refused = await request.post('/api/trades', { data: buy });
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).error).toContain('Not enough USD cash on that date');
+
+  const tooMuch = await request.post('/api/trades', { data: { symbol: 'BTC', side: 'buy', qty: 100, price: 60000 } });
+  expect(tooMuch.status()).toBe(409);
+
+  const deposit = await request
+    .post('/api/cash/entries', { data: { currency: 'USD', amount: 10, ts: Date.parse('2026-01-15T12:00:00.000Z') } })
+    .then((r) => r.json());
+  const accepted = await request.post('/api/trades', { data: buy });
+  expect(accepted.status()).toBe(201);
+
+  expect((await request.delete(`/api/trades/${(await accepted.json()).trade.id}`)).status()).toBe(204);
+  expect((await request.delete(`/api/cash/entries/${deposit.entry.id}`)).ok()).toBe(true);
+});
+
+test('the cash source follows the asset, so a BRL trade goes through without touching it', async ({ page, request }) => {
+  await page.goto('/');
+  await expect(page.locator('.trade-grid input[type="date"]')).not.toHaveValue('');
+  const chip = (name: string) => page.locator('.trade-right').getByRole('button', { name, exact: true });
+  const asset = page.locator('.trade-grid select');
+
+  await asset.selectOption('BTC');
+  await expect(chip('USD')).toBeEnabled();
+  await expect(chip('BRL')).toBeEnabled();
+
+  await asset.selectOption('IBIT');
+  await expect(chip('USD')).toBeEnabled();
+  await expect(chip('BRL')).toBeDisabled();
+
+  await asset.selectOption('BOVA11');
+  await expect(chip('BRL')).toBeEnabled();
+  await expect(chip('USD')).toBeDisabled();
+
+  await page.locator('.trade-grid input[placeholder="0.0000"]').fill('1');
+  await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('160');
+  const [post] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Add Trade' }).click(),
+  ]);
+
+  expect(post.status()).toBe(201);
+  const { trade, cashEntry } = await post.json();
+  expect(cashEntry.currency).toBe('BRL');
+  expect((await request.delete(`/api/trades/${trade.id}`)).status()).toBe(204);
+});
+
+test('only crypto can be settled from the other balance, and never without a rate', async ({ request }) => {
+  const stock = await request.post('/api/trades', {
+    data: { symbol: 'IBIT', side: 'buy', qty: 1, price: 35, cashSource: 'BRL' },
+  });
+  expect(stock.status()).toBe(409);
+  expect((await stock.json()).error).toContain('uses USD');
+
+  // The seed has no price cache, so there is no BRL/USD rate to convert at.
+  const crypto = await request.post('/api/trades', {
+    data: { symbol: 'BTC', side: 'buy', qty: 0.01, price: 1000, cashSource: 'BRL' },
+  });
+  expect(crypto.status()).toBe(409);
+  expect((await crypto.json()).error).toContain('No BRL/USD rate');
+});
+
+test('deleting cannot leave a sale without its buy, or spending without its cash', async ({ request, page }) => {
+  const trades = await request.get('/api/trades').then((r) => r.json());
+  const ethBuy = trades.find((t: { symbol: string; side: string }) => t.symbol === 'ETH' && t.side === 'buy');
+  const refusedBuy = await request.delete(`/api/trades/${ethBuy.id}`);
+  expect(refusedBuy.status()).toBe(409);
+  expect((await refusedBuy.json()).error).toContain('a later sale needs it');
+
+  const { trade, cashEntry } = await request
+    .post('/api/trades', { data: { symbol: 'BTC', side: 'buy', qty: 1, price: 12000 } })
+    .then((r) => r.json());
+
+  const linked = await request.delete(`/api/cash/entries/${cashEntry.id}`);
+  expect(linked.status()).toBe(409);
+  expect((await linked.json()).error).toContain('Delete the trade instead');
+
+  const entries = await request.get('/api/cash/entries').then((r) => r.json());
+  const opening = entries.find((e: { currency: string; amount: number }) => e.currency === 'USD' && e.amount > 0);
+  const refusedDeposit = await request.delete(`/api/cash/entries/${opening.id}`);
+  expect(refusedDeposit.status()).toBe(409);
+  expect((await refusedDeposit.json()).error).toContain('later spending relies on it');
+
+  const withdrawal = await request.post('/api/cash/entries', { data: { currency: 'USD', amount: -1000 } });
+  expect(withdrawal.status()).toBe(409);
+
+  await page.goto('/');
+  const row = page.locator('.card', { hasText: 'Trade History' }).locator('tbody tr', { hasText: 'ETH' }).first();
+  await expect(row).toBeVisible();
+
+  expect((await request.delete(`/api/trades/${trade.id}`)).status()).toBe(204);
+});
+
+test('with no quotes, a held asset is estimated from its last trade, never shown at $0', async ({ page, request }) => {
+  // The seed has trades but no prices, which is exactly this situation.
+  const valuation = await request.get('/api/portfolio/valuation').then((r) => r.json());
+  const held = valuation.rows.filter((r: { kind: string }) => r.kind === 'position');
+  expect(held.length).toBeGreaterThan(0);
+  for (const row of held) {
+    expect(row.value).toBeGreaterThan(0);
+    expect(row.priceSource).not.toBe('live');
+  }
+  expect(valuation.rateSource).toBe('snapshot');
+
+  await page.goto('/');
+  const rows = page.locator('.card', { hasText: 'Current Positions' }).locator('tbody tr', { hasText: 'ETH' }).first();
+  await expect(rows).toContainText('≈');
+  await expect(rows).not.toContainText('$0.00');
+  await expect(page.locator('.banner-warning')).toContainText('No current price');
+});
+
+test('selling for $0 asks first, then closes the position with no cash and a realized loss', async ({ page, request }) => {
+  const before = await request.get('/api/portfolio/valuation').then((r) => r.json());
+  const cashBefore = await request.get('/api/cash').then((r) => r.json());
+
+  await page.goto('/');
+  await expect(page.locator('.trade-grid input[type="date"]')).not.toHaveValue('');
+  await page.locator('button.chip', { hasText: 'Sell' }).first().click();
+  await page.locator('.trade-grid select').selectOption('SOL');
+  await page.locator('.trade-grid input[placeholder="0.0000"]').fill(String(before.positions.SOL));
+  await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('0');
+  await page.getByRole('button', { name: 'Add Trade' }).click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('for $0?');
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  expect((await request.get('/api/trades').then((r) => r.json())).some((t: { price: number }) => t.price === 0)).toBe(false);
+
+  await page.getByRole('button', { name: 'Add Trade' }).click();
+  const [post] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
+    dialog.getByRole('button', { name: 'Record sale at $0' }).click(),
+  ]);
+  expect(post.status()).toBe(201);
+  const { trade } = await post.json();
+
+  const after = await request.get('/api/portfolio/valuation').then((r) => r.json());
+  expect(after.positions.SOL).toBe(0);
+  expect(after.realized).toBeLessThan(before.realized);
+  expect((await request.get('/api/cash').then((r) => r.json())).cashDollars).toBe(cashBefore.cashDollars);
+
+  expect((await request.delete(`/api/trades/${trade.id}`)).status()).toBe(204);
 });
