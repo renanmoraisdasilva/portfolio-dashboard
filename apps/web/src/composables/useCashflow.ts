@@ -1,7 +1,7 @@
 import { computed, ref } from 'vue';
 import type { components } from '@portfolio-dashboard/shared';
 import { formatMoney, parseMoney, type Currency } from '@portfolio-dashboard/shared';
-import { request, useApi } from './useApi';
+import { ApiError, request, useApi } from './useApi';
 
 /**
  * Cash balances, the interest ledgers and the cash-entry log — extracted from
@@ -115,16 +115,16 @@ export function useCashflow(deps: CashflowDeps) {
   });
 
   async function addCashEntry(amountText: string, date: string): Promise<string | null> {
-    const raw = amountText.trim();
-    const amount = parseFloat(raw.replace(/[^\d.-]/g, ''));
-    if (!raw || isNaN(amount) || amount === 0) return 'Enter a non-zero amount (e.g. +1000 or -500)';
+    // Read in the entry's currency: `1.000,50` is a thousand reais, not one.
+    const amount = parseMoney(amountText, entryCurrency.value);
+    if (amount === 0) return 'Enter a non-zero amount (e.g. +1000 or -500)';
     const ts = date ? new Date(`${date}T12:00:00`).getTime() : Date.now();
 
     try {
       await request(api.POST('/cash/entries', { body: { currency: entryCurrency.value, amount, ts } }), 'POST', '/cash/entries');
     } catch (err) {
       console.warn('[dashboard] add cash entry failed:', err);
-      return 'Failed to add cash entry';
+      return err instanceof ApiError ? err.message : 'Failed to add cash entry';
     }
     await Promise.all([loadCashEntries(1), deps.afterWrite()]);
     return null;
@@ -135,7 +135,7 @@ export function useCashflow(deps: CashflowDeps) {
       await request(api.DELETE('/cash/entries/{id}', { params: { path: { id } } }), 'DELETE', '/cash/entries/{id}');
     } catch (err) {
       console.warn('[dashboard] delete cash entry failed:', err);
-      return 'Failed to delete cash entry';
+      return err instanceof ApiError ? err.message : 'Failed to delete cash entry';
     }
     await Promise.all([loadCashEntries(), deps.afterWrite()]);
     return null;

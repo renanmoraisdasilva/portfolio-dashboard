@@ -50,13 +50,17 @@ export function useSettings(deps: SettingsDeps) {
 
   const settingsOpen = ref(false);
 
-  async function exportData(): Promise<void> {
+  /** Returns a warning if the download is only a partial backup. */
+  async function exportData(): Promise<string | null> {
     let payload: unknown;
+    let warning: string | null = null;
     try {
       payload = await request(api.GET('/state/export'), 'GET', '/state/export');
     } catch (err) {
       console.warn('[dashboard] server export failed, falling back to a local snapshot:', err);
       payload = deps.fallbackSnapshot();
+      warning =
+        'The server could not export, so this is only a partial backup of what this page has loaded. It has no cash entries, alerts or scenarios. Do not rely on it to restore.';
     }
 
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -70,6 +74,7 @@ export function useSettings(deps: SettingsDeps) {
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     }, 100);
+    return warning;
   }
 
   async function importData(file: File): Promise<string | null> {
@@ -86,10 +91,11 @@ export function useSettings(deps: SettingsDeps) {
       await request(api.POST('/state/import', { body: parsed }), 'POST', '/state/import');
     } catch (err) {
       console.warn('[dashboard] import failed:', err);
-      return importErrorMessage(err);
+      return importErrorMessage(err) ?? 'The restore failed.';
     }
-    await deps.afterImport();
-    return 'Data imported to server!';
+    // The restore has succeeded by now, so a failed refresh must not read as a failed restore.
+    await deps.afterImport().catch((err) => console.warn('[dashboard] reload after import failed:', err));
+    return null;
   }
 
   async function testNotify(message: string): Promise<string | null> {

@@ -1,0 +1,236 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
+import { setActivePinia, createPinia } from 'pinia';
+import { useToast } from '../../composables/useToast';
+import { network, stubNetwork, type StubRoute } from '../../test/networkHarness';
+
+const ENTRIES = [
+  { id: 'e1', currency: 'USD', amount: 1_000, ts: Date.parse('2026-03-01T12:00:00.000Z') },
+  { id: 'e2', currency: 'BRL', amount: -50, ts: Date.parse('2026-03-02T12:00:00.000Z') },
+];
+
+function routes(entries: unknown[] = ENTRIES): StubRoute[] {
+  return [
+    { match: (p, m) => p === '/api/cash/entries' && m === 'POST', status: 201, body: { entry: {}, totals: {} } },
+    { match: (p, m) => p.startsWith('/api/cash/entries/') && m === 'DELETE', body: { ok: true } },
+    { match: (p) => p === '/api/cash/entries', body: entries },
+    { match: (p, m) => p === '/api/interest/months' && m === 'POST', status: 201, body: {} },
+    { match: (p) => p.startsWith('/api/interest/months'), body: [] },
+    { match: (p) => p === '/api/config/symbols', body: { all: [], detailed: {}, currencies: [] } },
+    { match: (p) => p === '/api/prices', body: { BRLUSD: 0.2 } },
+    { match: (p) => p === '/api/portfolio/valuation', body: { rows: [], allocation: [], plByAsset: [], positions: {} } },
+    { match: (p) => p === '/api/trades', body: [] },
+    { match: (p) => p === '/api/cash', body: { cashReais: 100, cashDollars: 200, interestReais: 0, interestDollars: 0 } },
+    { match: (p) => p === '/api/history', body: [] },
+    { match: (p) => p === '/api/history/ohlc', body: [] },
+    { match: (p) => p === '/api/alerts', body: [] },
+    { match: (p) => p === '/api/alerts/triggered', body: [] },
+  ];
+}
+
+async function mountPanel(entries?: unknown[]) {
+  stubNetwork(routes(entries));
+  const { useDashboardStore } = await import('../../stores/dashboard');
+  const store = useDashboardStore();
+  await store.load();
+  const CashPanel = (await import('./CashPanel.vue')).default;
+  const wrapper = mount(CashPanel);
+  network.sent.length = 0;
+  return { store, wrapper };
+}
+
+const button = (wrapper: VueWrapper, text: string) => {
+  const found = wrapper.findAll('button').find((b) => b.text() === text);
+  if (!found) throw new Error(`no button labelled ${text}`);
+  return found;
+};
+// Toasts outlive a test, so only count the ones this test produced.
+let toastsBefore = 0;
+const lastToast = () => {
+  const { toasts } = useToast();
+  return toasts.value.length > toastsBefore ? toasts.value[toasts.value.length - 1] : { kind: 'none', text: '' };
+};
+const sentEntries = () =>
+  network.sent.filter((s) => s.path === '/api/cash/entries').map((s) => s.body as Record<string, unknown>);
+
+beforeEach(() => {
+  toastsBefore = useToast().toasts.value.length;
+  setActivePinia(createPinia());
+  localStorage.clear();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('CashPanel — adding a cash entry', () => {
+  const add = async (wrapper: VueWrapper, amount: string, currency = 'USD') => {
+    await button(wrapper, currency).trigger('click');
+    await wrapper.find('input[placeholder="+1000 or -500"]').setValue(amount);
+    await button(wrapper, 'Add Entry').trigger('click');
+    await flushPromises();
+  };
+
+  test.each([
+    ['+1000', 'USD', 1_000],
+    ['-500', 'USD', -500],
+    ['1,000.50', 'USD', 1_000.5],
+    ['$1,000.50', 'USD', 1_000.5],
+    ['1000,50', 'BRL', 1_000.5],
+    ['1.000,50', 'BRL', 1_000.5],
+    ['R$ 1.000,50', 'BRL', 1_000.5],
+    ['-1.000,50', 'BRL', -1_000.5],
+    ['10.000', 'BRL', 10_000],
+    ['1000', 'BRL', 1_000],
+    ['1000.50', 'BRL', 1_000.5],
+    ['1000,50', 'USD', 1_000.5],
+  ])('%s in %s is recorded as %d', async (typed, currency, expected) => {
+    const { wrapper } = await mountPanel();
+    await add(wrapper, typed, currency);
+    expect(sentEntries()[0]).toMatchObject({ currency, amount: expected });
+  });
+
+  test.each(['', '0', 'abc'])('%j is refused without calling the server', async (typed) => {
+    const { wrapper } = await mountPanel();
+    await add(wrapper, typed);
+    expect(sentEntries()).toEqual([]);
+    expect(lastToast()).toMatchObject({ kind: 'error', text: expect.stringContaining('non-zero') });
+  });
+
+  test('a picked date is stored at noon local, and the form clears', async () => {
+    const { wrapper } = await mountPanel();
+    await wrapper.find('input[type="date"]').setValue('2026-01-15');
+    const amount = wrapper.find<HTMLInputElement>('input[placeholder="+1000 or -500"]');
+    await add(wrapper, '100');
+
+    expect(sentEntries()[0].ts).toBe(new Date('2026-01-15T12:00:00').getTime());
+    expect(amount.element.value).toBe('');
+    expect(wrapper.find<HTMLInputElement>('input[type="date"]').element.value).toBe('');
+  });
+
+  test('a refusal shows the reason, and keeps what was typed', async () => {
+    const { wrapper } = await mountPanel();
+    stubNetwork([
+      {
+        match: (p, m) => p === '/api/cash/entries' && m === 'POST',
+        status: 409,
+        body: { error: 'Not enough USD cash on that date' },
+      },
+      ...routes(),
+    ]);
+    const amount = wrapper.find<HTMLInputElement>('input[placeholder="+1000 or -500"]');
+    await add(wrapper, '-9999');
+
+    expect(lastToast()).toMatchObject({ kind: 'error', text: expect.stringContaining('Not enough USD cash') });
+    expect(amount.element.value).toBe('-9999');
+  });
+});
+
+describe('CashPanel — deleting a cash entry', () => {
+  const deletes = () => network.calls.filter((c) => c.startsWith('/api/cash/entries/'));
+  const clickDelete = async (wrapper: VueWrapper) => {
+    await wrapper
+      .findAll('tbody tr')
+      .find((r) => r.text().includes('$'))!
+      .find('button')
+      .trigger('click');
+    await flushPromises();
+  };
+
+  test('asks first, and does nothing when declined', async () => {
+    const { wrapper } = await mountPanel();
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    network.calls.length = 0;
+
+    await clickDelete(wrapper);
+
+    expect(confirm).toHaveBeenCalled();
+    expect(deletes()).toEqual([]);
+  });
+
+  test('deletes when confirmed', async () => {
+    const { wrapper } = await mountPanel();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    network.calls.length = 0;
+
+    await clickDelete(wrapper);
+
+    expect(deletes()).toHaveLength(1);
+  });
+
+  test('a refusal explains what to do instead, rather than a generic failure', async () => {
+    const { wrapper } = await mountPanel();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    stubNetwork([
+      {
+        match: (p, m) => p.startsWith('/api/cash/entries/') && m === 'DELETE',
+        status: 409,
+        body: { error: 'This entry belongs to a trade in BTC. Delete the trade instead.' },
+      },
+      ...routes(),
+    ]);
+
+    await clickDelete(wrapper);
+
+    expect(lastToast()).toMatchObject({ kind: 'error', text: expect.stringContaining('Delete the trade instead') });
+  });
+});
+
+describe('CashPanel — the list of entries', () => {
+  test('shows each entry in its currency, with its sign', async () => {
+    const { wrapper } = await mountPanel();
+    const rows = wrapper.findAll('tbody tr').map((r) => r.text());
+    expect(rows[0]).toContain('$1,000.00');
+    expect(rows[1]).toContain('-R$');
+    expect(wrapper.findAll('tbody tr')[0].find('.positive').exists()).toBe(true);
+    expect(wrapper.findAll('tbody tr')[1].find('.negative').exists()).toBe(true);
+  });
+
+  test('says so when there are none', async () => {
+    const { wrapper } = await mountPanel([]);
+    expect(wrapper.text()).toContain('No cash ent');
+  });
+
+  test('pages through a long list, and stops at each end', async () => {
+    const many = Array.from({ length: 25 }, (_, i) => ({ id: `e${i}`, currency: 'USD', amount: i + 1, ts: 1 }));
+    const { store, wrapper } = await mountPanel(many);
+    expect(store.cashEntriesPages).toBeGreaterThan(1);
+    expect(button(wrapper, '‹ Prev').attributes('disabled')).toBeDefined();
+
+    await button(wrapper, 'Next ›').trigger('click');
+    await flushPromises();
+
+    expect(store.cashEntriesPage).toBe(2);
+    expect(button(wrapper, '‹ Prev').attributes('disabled')).toBeUndefined();
+  });
+});
+
+describe('CashPanel — monthly interest', () => {
+  const monthButtons = (wrapper: VueWrapper) => wrapper.findAll('button').filter((b) => b.text() === 'Add Month');
+
+  test('a month is required, and nothing is sent without one', async () => {
+    const { wrapper } = await mountPanel();
+    await monthButtons(wrapper)[0].trigger('click');
+    await flushPromises();
+
+    expect(lastToast()).toMatchObject({ kind: 'error', text: 'Please select a month' });
+    expect(network.sent).toEqual([]);
+  });
+
+  test('a BRL amount typed the Brazilian way is read correctly', async () => {
+    const { wrapper } = await mountPanel();
+    await wrapper.find('#interestMonth').setValue('2026-03');
+    const amount = wrapper.find('#interestMonthAmount');
+    (amount.element as HTMLInputElement).value = '1.234,56';
+    await amount.trigger('change');
+    await monthButtons(wrapper)[0].trigger('click');
+    await flushPromises();
+
+    expect(network.sent.find((s) => s.path === '/api/interest/months')?.body).toMatchObject({
+      month: '2026-03',
+      amount: 1_234.56,
+    });
+  });
+});

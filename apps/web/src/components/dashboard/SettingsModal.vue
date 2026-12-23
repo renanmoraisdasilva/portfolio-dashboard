@@ -17,6 +17,11 @@ async function testNotify(): Promise<void> {
   notifyBusy.value = false;
 }
 
+async function exportBackup(): Promise<void> {
+  const warning = await store.exportData();
+  if (warning) show(warning, 'error', 15000);
+}
+
 async function onImportFile(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -36,6 +41,11 @@ async function onImportFile(event: Event): Promise<void> {
   }
   input.value = '';
 }
+
+async function confirmDelete(): Promise<void> {
+  const message = await store.confirmDeleteTrade();
+  if (message) show(message, 'error', 8000);
+}
 </script>
 
 <template>
@@ -52,7 +62,7 @@ async function onImportFile(event: Event): Promise<void> {
             <div class="tool-title">📤 Export JSON</div>
             <div class="tool-sub">Back up everything: trades, history, interest, cash, alerts, scenarios, prices and charts</div>
           </div>
-          <button class="btn tool-action" @click="store.exportData()">Export</button>
+          <button class="btn tool-action" @click="exportBackup">Export</button>
         </div>
 
         <div class="tool-row tool-row-top">
@@ -86,7 +96,7 @@ async function onImportFile(event: Event): Promise<void> {
       <h2>Delete trade?</h2>
       <p>This will remove this trade from your history. This cannot be undone.</p>
       <div class="confirm-actions">
-        <button class="confirm-delete" @click="store.confirmDeleteTrade()">Delete</button>
+        <button class="confirm-delete" @click="confirmDelete">Delete</button>
         <button @click="store.deleteTradeIndex = null">Cancel</button>
       </div>
     </div>
