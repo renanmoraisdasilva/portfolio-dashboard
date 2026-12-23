@@ -50,11 +50,11 @@ function onBrlInput(event: Event): void {
         <input
           class="sim-slider"
           type="range"
-          min="-100"
+          min="-99"
           max="300"
           step="1"
           :value="Number(store.simPricePcts[s]) || 0"
-          :style="{ background: sliderBackground(-100, 300, Number(store.simPricePcts[s]) || 0) }"
+          :style="{ background: sliderBackground(-99, 300, Number(store.simPricePcts[s]) || 0) }"
           @input="onSlider(s, $event)"
         />
         <div class="small">{{ store.displayPctText(s) }}</div>

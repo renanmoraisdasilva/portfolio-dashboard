@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import { useDashboardStore, type Side } from '../../stores/dashboard';
 import { useToast } from '../../composables/useToast';
 
@@ -8,6 +8,11 @@ const { show } = useToast();
 
 const priceLabel = computed(() => (store.isBRLAsset(store.formSymbol) ? 'Price (R$)' : 'Price (USD)'));
 const totalPlaceholder = computed(() => (store.formCashSource === 'USD' ? 'enter total in USD' : 'enter total in BRL'));
+const cashSourceHint = computed(() =>
+  store.formCashSources.length > 1
+    ? `${store.formSymbol} can be paid from either balance`
+    : `${store.formSymbol} trades in ${store.formCashSource}`,
+);
 const availableUsd = computed(() => store.usd(store.cashDollars));
 const availableBrl = computed(() => store.brl(store.cashReais));
 
@@ -19,10 +24,30 @@ function step(field: 'qty' | 'price', delta: number): void {
   store.setPrice(String(+Math.max(0, (parseFloat(store.priceInput) || 0) + delta).toFixed(2)));
 }
 
+const zeroAmount = computed(() => (store.formCashSource === 'BRL' ? 'R$ 0' : '$0'));
+const zeroSaleOpen = ref(false);
+const zeroSaleCancel = ref<HTMLButtonElement | null>(null);
+
 async function submit(): Promise<void> {
-  const message = await store.addTrade();
-  if (message) show(message, 'error', 5000);
-  else show('Trade recorded');
+  if (store.isZeroPriceSale()) {
+    zeroSaleOpen.value = true;
+    // Cancel is focused, so pressing Enter cannot confirm this by accident.
+    await nextTick();
+    zeroSaleCancel.value?.focus();
+    return;
+  }
+  await recordTrade();
+}
+
+async function confirmZeroSale(): Promise<void> {
+  zeroSaleOpen.value = false;
+  await recordTrade();
+}
+
+async function recordTrade(): Promise<void> {
+  const { ok, message } = await store.addTrade();
+  if (ok) show(message);
+  else show(message, 'error', 5000);
 }
 
 function setSide(side: Side): void {
@@ -66,9 +91,10 @@ function setSide(side: Side): void {
               class="sim-input"
               type="number"
               placeholder="0.0000"
+              min="0"
               step="any"
               :value="store.qtyInput"
-              @change="store.setQty(($event.target as HTMLInputElement).value)"
+              @input="store.setQty(($event.target as HTMLInputElement).value)"
             />
             <button type="button" @click="step('qty', 1)">+</button>
           </div>
@@ -82,9 +108,10 @@ function setSide(side: Side): void {
               class="sim-input"
               type="number"
               placeholder="0.00"
+              min="0"
               step="any"
               :value="store.priceInput"
-              @change="store.setPrice(($event.target as HTMLInputElement).value)"
+              @input="store.setPrice(($event.target as HTMLInputElement).value)"
             />
             <button type="button" @click="step('price', 1)">+</button>
           </div>
@@ -97,7 +124,7 @@ function setSide(side: Side): void {
             type="date"
             style="width: 100%"
             :value="store.tradeDate"
-            @change="store.tradeDate = ($event.target as HTMLInputElement).value"
+            @change="store.setTradeDate(($event.target as HTMLInputElement).value)"
           />
         </div>
       </div>
@@ -131,7 +158,8 @@ function setSide(side: Side): void {
               type="text"
               :placeholder="totalPlaceholder"
               :value="store.totalInput"
-              @change="store.setTotal(($event.target as HTMLInputElement).value)"
+              @input="store.setTotal(($event.target as HTMLInputElement).value)"
+              @change="store.formatTotal()"
             />
           </div>
           <button class="btn btn-primary trade-add-btn" @click="submit">Add Trade</button>
@@ -147,6 +175,8 @@ function setSide(side: Side): void {
             class="chip"
             :class="{ active: store.formCashSource === 'USD' }"
             type="button"
+            :disabled="!store.formCashSources.includes('USD')"
+            :title="cashSourceHint"
             @click="store.setCashSource('USD')"
           >
             USD
@@ -155,6 +185,8 @@ function setSide(side: Side): void {
             class="chip"
             :class="{ active: store.formCashSource === 'BRL' }"
             type="button"
+            :disabled="!store.formCashSources.includes('BRL')"
+            :title="cashSourceHint"
             @click="store.setCashSource('BRL')"
           >
             BRL
@@ -175,4 +207,34 @@ function setSide(side: Side): void {
       </div>
     </div>
   </div>
+
+  <div
+    v-if="zeroSaleOpen"
+    class="modal zero-sale-modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="zero-sale-title"
+    @keydown.esc="zeroSaleOpen = false"
+  >
+    <div class="modal-content">
+      <h2 id="zero-sale-title">Sell {{ store.qtyInput }} {{ store.formSymbol }} for {{ zeroAmount }}?</h2>
+      <p>
+        This records the position as worthless. No cash comes in, and its full cost counts as a realized loss. Sales at
+        {{ zeroAmount }} are very rare, so check this is what you meant.
+      </p>
+      <div class="zero-sale-actions">
+        <button ref="zeroSaleCancel" class="btn" type="button" @click="zeroSaleOpen = false">Cancel</button>
+        <button class="btn btn-danger" type="button" @click="confirmZeroSale">Record sale at {{ zeroAmount }}</button>
+      </div>
+    </div>
+  </div>
 </template>
+
+<style scoped>
+.zero-sale-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+</style>

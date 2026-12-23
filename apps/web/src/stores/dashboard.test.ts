@@ -167,6 +167,41 @@ describe('dashboard store — a healthy server', () => {
   });
 });
 
+describe('dashboard store — where prices came from', () => {
+  const withPrices = (body: Record<string, unknown>): StubRoute[] => [
+    { match: (p) => p === '/api/prices', body: { cacheTTLms: 60_000, ...body } },
+    ...defaultRoutes(),
+  ];
+  const loaded = async (body: Record<string, unknown>) => {
+    stubNetwork(withPrices(body));
+    const { useDashboardStore } = await import('./dashboard');
+    const store = useDashboardStore();
+    await store.load();
+    return store;
+  };
+
+  test('a live quote with a provider in its meta is not called an estimate', async () => {
+    const store = await loaded({
+      BTC: 1,
+      BTC_ts: Date.now(),
+      BTC_meta: { source: 'coingecko' },
+      BRLUSD: 0.2,
+      BRLUSD_ts: Date.now(),
+    });
+    expect(store.staleWarning).toBeNull();
+  });
+
+  test('an estimate is named, with where it came from', async () => {
+    const store = await loaded({ BTC: 1, BTC_ts: 1, BTC_meta: { estimatedFrom: 'trade' }, BRLUSD: 0.2, BRLUSD_ts: Date.now() });
+    expect(store.staleWarning).toContain('No current price for BTC (last trade)');
+  });
+
+  test('a missing BRL/USD rate is stated, because totals are then unreliable', async () => {
+    const store = await loaded({ BTC: 1, BTC_ts: Date.now() });
+    expect(store.staleWarning).toContain('BRL amounts are counted 1:1');
+  });
+});
+
 describe('dashboard store — a failing server', () => {
   test('keeps whatever loaded and names the endpoint that failed', async () => {
     stubNetwork(

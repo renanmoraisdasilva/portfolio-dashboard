@@ -3,6 +3,11 @@ import { computed, ref } from 'vue';
 import type { components } from '@portfolio-dashboard/shared';
 import {
   computeQtyFromPct,
+  calculatedTradeField,
+  computePctFromQty,
+  computePriceFromTotal,
+  editTradeField,
+  type TradeField,
   computeQtyFromTotal,
   computeTotal,
   computeTradeAmounts,
@@ -257,6 +262,7 @@ export const useSimulationStore = defineStore(
 
     function displayBaseText(s: string): string {
       const base = prices.value[s] || 0;
+      if (!base) return '—';
       const shown = isBRLBond(s) ? base / (brlUsdRate.value || 1) : base;
       return formatMoney(shown, isBRLAsset(s) ? 'BRL' : 'USD');
     }
@@ -317,58 +323,89 @@ export const useSimulationStore = defineStore(
       return computeTotal(parsedQty.value, parsedPrice.value, formCtx.value);
     }
 
-    function qtyFromTotal(): string {
-      return computeQtyFromTotal(totalInput.value, parsedPrice.value, formCtx.value);
-    }
-
     function qtyFromPct(pct: number): number {
       return computeQtyFromPct(pct, parsedPrice.value, formCtx.value);
     }
 
+    let editedFields: TradeField[] = [];
+
+    /** `cleared` is a field the user just emptied: it stays empty, so it can be retyped. */
+    function calculateThirdField(cleared?: TradeField): void {
+      const calculated = calculatedTradeField(editedFields);
+      if (calculated === 'total' && cleared !== 'total') totalInput.value = totalFromQty();
+      if (calculated === 'qty' && cleared !== 'qty') {
+        qtyInput.value = computeQtyFromTotal(totalInput.value, parsedPrice.value, formCtx.value, 8);
+      }
+      if (calculated === 'price' && cleared !== 'price') {
+        const price = Number(computePriceFromTotal(totalInput.value, parsedQty.value, formCtx.value));
+        // Every decimal is kept, or the total would no longer be what was typed.
+        priceInput.value = price > 0 ? formatMoney(price, displayCurrencyOf(symbol.value, classifier.value), 8) : '';
+      }
+      syncSlider();
+    }
+
+    function syncSlider(): void {
+      qtyPct.value = computePctFromQty(parsedQty.value, parsedPrice.value, formCtx.value);
+    }
+
+    /** The slider sets a quantity at the current price, and the total follows. */
     function setQtyPct(pct: number): void {
       qtyPct.value = pct;
       qtyInput.value = String(qtyFromPct(pct));
+      editedFields = ['qty', 'price'];
       totalInput.value = totalFromQty();
     }
 
     function setQty(text: string): void {
       qtyInput.value = text;
-      totalInput.value = totalFromQty();
+      editedFields = editTradeField(editedFields, 'qty', text);
+      calculateThirdField(text.trim() ? undefined : 'qty');
     }
 
     function setTotal(text: string): void {
-      totalInput.value = convertCashInput(text, cashSource.value, cashSource.value, brlUsdRate.value);
-      const qty = qtyFromTotal();
-      if (qty) qtyInput.value = qty;
+      totalInput.value = text;
+      editedFields = editTradeField(editedFields, 'total', text);
+      calculateThirdField(text.trim() ? undefined : 'total');
+    }
+
+    /** Formats the total once the user has left the field, so it does not fight their typing. */
+    function formatTotal(): void {
+      const parsed = parseMoney(totalInput.value, cashSource.value);
+      if (parsed && parsed > 0) totalInput.value = formatMoney(parsed, cashSource.value);
     }
 
     function setPriceInput(text: string): void {
-      const s = symbol.value;
-      const parsed = parseDisplayPrice(text, s, classifier.value);
-      priceInput.value = parsed ? formatDisplayPrice(parsed, s, classifier.value) : '';
-      totalInput.value = totalFromQty();
+      priceInput.value = text;
+      editedFields = editTradeField(editedFields, 'price', text);
+      calculateThirdField(text.trim() ? undefined : 'price');
+    }
+
+    /** Formats the price once the user has left the field, keeping every decimal it has. */
+    function formatPriceInput(): void {
+      const parsed = parseDisplayPrice(priceInput.value, symbol.value, classifier.value);
+      priceInput.value = parsed ? formatMoney(parsed, displayCurrencyOf(symbol.value, classifier.value), 8) : '';
     }
 
     function syncPriceToSymbol(): void {
       const s = symbol.value;
       const display = displayPriceFromSpot(priceOf(s), s, classifier.value, brlUsdRate.value);
       priceInput.value = display && display > 0 ? formatDisplayPrice(display, s, classifier.value) : '';
+      editedFields = editedFields.filter((f) => f === 'qty');
       totalInput.value = totalFromQty();
+      syncSlider();
     }
 
     function setSide(next: Side): void {
       side.value = next;
+      syncSlider();
     }
 
     function setCashSource(next: CashSource): void {
       const previous = cashSource.value;
       cashSource.value = next;
-      // Re-express the typed total in the new currency rather than rebuilding
-      // it from the slider: a total typed by hand has no slider position
-      // behind it, and the old rebuild left it unformatted as well.
+      // Re-express the total in the new currency, without touching the quantity or price.
       totalInput.value = convertCashInput(totalInput.value, previous, next, brlUsdRate.value) || totalFromQty();
-      const qty = qtyFromTotal();
-      if (qty) qtyInput.value = qty;
+      syncSlider();
     }
 
     function addTrade(): string | null {
@@ -390,7 +427,7 @@ export const useSimulationStore = defineStore(
           if (conversionNeedsRate(ctxValue) && !(brlUsdRate.value > 0)) {
             return 'BRL/USD rate unavailable to convert total';
           }
-          const derived = computeQtyFromTotal(totalInput.value, priceToUse, ctxValue);
+          const derived = computeQtyFromTotal(totalInput.value, priceToUse, ctxValue, 8);
           qty = derived ? parseFloat(derived) : NaN;
           if (!(qty > 0)) return 'Computed quantity is invalid; check price and total';
         } else {
@@ -406,11 +443,11 @@ export const useSimulationStore = defineStore(
 
       if (side.value === 'buy') {
         if (cashSource.value === 'USD') {
-          if (simCashDollars.value < usdAmount) return 'Not enough USD cash in scenario';
+          if (simCashDollars.value < +usdAmount.toFixed(2)) return 'Not enough USD cash in scenario';
           simCashDollars.value = +(simCashDollars.value - usdAmount).toFixed(2);
         } else {
           if (!brlUsdRate.value || brlUsdRate.value <= 0) return 'BRL/USD rate unavailable to convert total';
-          if (simCashReais.value < brlAmount) return 'Not enough BRL cash in scenario';
+          if (simCashReais.value < +brlAmount.toFixed(2)) return 'Not enough BRL cash in scenario';
           simCashReais.value = +(simCashReais.value - brlAmount).toFixed(2);
         }
       } else if (cashSource.value === 'USD') {
@@ -430,6 +467,7 @@ export const useSimulationStore = defineStore(
         time: new Date().toISOString(),
       });
 
+      editedFields = [];
       qtyInput.value = '';
       priceInput.value = '';
       totalInput.value = '';
@@ -451,6 +489,7 @@ export const useSimulationStore = defineStore(
       simCashDollars.value = realCash.value.cashDollars;
       brlUsdRate.value = prices.value['BRLUSD'] || 0;
       simPricePcts.value['BRLUSD'] = 0;
+      editedFields = [];
       qtyInput.value = '';
       priceInput.value = '';
       totalInput.value = '';
@@ -600,7 +639,8 @@ export const useSimulationStore = defineStore(
           if (!symbol.value && assetList.value.length > 0) symbol.value = assetList.value[0];
         }
 
-        syncPriceToSymbol();
+        // Not over anything typed while the page was loading.
+        if (editedFields.length === 0) syncPriceToSymbol();
       } catch (err) {
         console.warn('[simulation] load failed:', err);
       } finally {
@@ -667,6 +707,8 @@ export const useSimulationStore = defineStore(
       setQtyPct,
       setTotal,
       setPriceInput,
+      formatPriceInput,
+      formatTotal,
       syncPriceToSymbol,
       addTrade,
       clearTrades,

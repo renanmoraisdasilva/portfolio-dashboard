@@ -2,14 +2,21 @@ import { computed, ref } from 'vue';
 import {
   computePctFromQty,
   computeQtyFromPct,
+  calculatedTradeField,
+  computePriceFromTotal,
   computeQtyFromTotal,
   computeTotal,
+  conversionNeedsRate,
   convertCashInput,
   displayPriceFromSpot,
+  editTradeField,
   formatMoney,
+  localDateString,
   parseMoney,
+  tradeTimeFromDate,
   type CashSource,
   type SymbolClassifier,
+  type TradeField,
   type TradeFormContext,
   type TradePriceMetaMap,
   type TradeSide,
@@ -59,10 +66,18 @@ export interface TradeFormDeps {
 export function useTradeForm(deps: TradeFormDeps) {
   const formSide = ref<TradeSide>('buy');
   const formSymbol = ref('BTC');
-  const formCashSource = ref<CashSource>('USD');
+  const chosenCashSource = ref<CashSource>('USD');
+  const formCashSources = computed(() => deps.classifier().cashSourcesFor(formSymbol.value));
+  // Crypto can use either balance. Anything else has one, whatever was chosen before.
+  const formCashSource = computed<CashSource>(() =>
+    formCashSources.value.includes(chosenCashSource.value) ? chosenCashSource.value : formCashSources.value[0],
+  );
   const qtyInput = ref('');
   const priceInput = ref('');
   const tradeDate = ref('');
+  // An untouched field only shows a default. Submitting it uses the current time,
+  // so a page left open overnight cannot date new trades yesterday.
+  let tradeDateEdited = false;
   const totalInput = ref('');
   const qtyPct = ref(0);
 
@@ -97,6 +112,8 @@ export function useTradeForm(deps: TradeFormDeps) {
   const formPrice = computed(() => {
     const typed = parsedPrice.value;
     if (typed > 0) return typed;
+    // A price typed as zero is zero. Only an empty field falls back to the quote.
+    if (priceInput.value.trim()) return 0;
     const s = formSymbol.value;
     return displayPriceFromSpot(deps.prices()[s] ?? 0, s, deps.classifier(), deps.brlUsdRate(), deps.priceMeta()) ?? 0;
   });
@@ -117,29 +134,49 @@ export function useTradeForm(deps: TradeFormDeps) {
     return computePctFromQty(qty, formPrice.value, formCtx.value);
   }
 
-  function setQty(text: string): void {
-    qtyInput.value = text;
-    totalInput.value = totalFromQty();
-    qtyPct.value = pctFromQty(parseFloat(text) || 0);
+  let editedFields: TradeField[] = [];
+
+  /** `cleared` is a field the user just emptied: it stays empty, so it can be retyped. */
+  function calculateThirdField(cleared?: TradeField): void {
+    const calculated = calculatedTradeField(editedFields);
+    if (calculated === 'total' && cleared !== 'total') totalInput.value = totalFromQty();
+    if (calculated === 'qty' && cleared !== 'qty')
+      qtyInput.value = computeQtyFromTotal(totalInput.value, formPrice.value, formCtx.value, 8);
+    if (calculated === 'price' && cleared !== 'price')
+      priceInput.value = computePriceFromTotal(totalInput.value, parsedQty.value, formCtx.value);
+    qtyPct.value = pctFromQty(parsedQty.value);
   }
 
-  function setQtyPct(pct: number): void {
-    qtyPct.value = pct;
-    qtyInput.value = String(qtyFromPct(pct));
-    totalInput.value = totalFromQty();
+  function setQty(text: string): void {
+    qtyInput.value = text;
+    editedFields = editTradeField(editedFields, 'qty', text);
+    calculateThirdField(text.trim() ? undefined : 'qty');
   }
 
   function setPrice(text: string): void {
     priceInput.value = text;
-    totalInput.value = totalFromQty();
+    editedFields = editTradeField(editedFields, 'price', text);
+    calculateThirdField(text.trim() ? undefined : 'price');
   }
 
   function setTotal(text: string): void {
-    const parsed = parseMoney(text, formCashSource.value === 'USD' ? 'USD' : 'BRL');
-    totalInput.value =
-      parsed && parsed > 0 ? (formCashSource.value === 'USD' ? formatMoney(parsed, 'USD') : formatMoney(parsed, 'BRL')) : text;
-    const qty = qtyFromTotal();
-    if (qty) qtyInput.value = qty;
+    totalInput.value = text;
+    editedFields = editTradeField(editedFields, 'total', text);
+    calculateThirdField(text.trim() ? undefined : 'total');
+  }
+
+  /** Formats the total once the user has left the field, so it does not fight their typing. */
+  function formatTotal(): void {
+    const parsed = parseMoney(totalInput.value, formCashSource.value);
+    if (parsed && parsed > 0) totalInput.value = formatMoney(parsed, formCashSource.value);
+  }
+
+  /** The slider sets a quantity at the current price, and the total follows. */
+  function setQtyPct(pct: number): void {
+    qtyPct.value = pct;
+    qtyInput.value = String(qtyFromPct(pct));
+    editedFields = ['qty', 'price'];
+    totalInput.value = totalFromQty();
   }
 
   function syncPriceToSymbol(): void {
@@ -149,6 +186,7 @@ export function useTradeForm(deps: TradeFormDeps) {
     // computed from a price that belonged to a different asset.
     const spot = displayPriceFromSpot(deps.prices()[s] ?? 0, s, deps.classifier(), deps.brlUsdRate(), deps.priceMeta());
     priceInput.value = spot !== null && spot > 0 ? spot.toFixed(2) : '';
+    editedFields = editedFields.filter((f) => f === 'qty');
     totalInput.value = totalFromQty();
     qtyPct.value = pctFromQty(parsedQty.value);
   }
@@ -161,13 +199,26 @@ export function useTradeForm(deps: TradeFormDeps) {
 
   function setCashSource(source: CashSource): void {
     const previous = formCashSource.value;
-    formCashSource.value = source;
-    if (totalInput.value) {
-      totalInput.value = convertCashInput(totalInput.value, previous, source, deps.brlUsdRate());
-      const qty = qtyFromTotal();
-      if (qty) qtyInput.value = qty;
-    }
+    if (source === previous || !formCashSources.value.includes(source)) return;
+    chosenCashSource.value = source;
+    if (totalInput.value) totalInput.value = convertCashInput(totalInput.value, previous, source, deps.brlUsdRate());
     qtyPct.value = pctFromQty(parsedQty.value);
+  }
+
+  /** The exact amount leaving the balance, when it is a different currency from the price. */
+  function resolvedCashAmount(): number | undefined {
+    if (!conversionNeedsRate(formCtx.value)) return undefined;
+    const amount = parseMoney(totalInput.value, formCashSource.value);
+    return amount && amount > 0 ? amount : undefined;
+  }
+
+  function setTradeDate(date: string): void {
+    tradeDate.value = date;
+    tradeDateEdited = true;
+  }
+
+  function resolvedTradeTime(): string | null {
+    return tradeDateEdited ? tradeTimeFromDate(tradeDate.value) : new Date().toISOString();
   }
 
   function resolvedTradePrice(): number | null {
@@ -184,12 +235,43 @@ export function useTradeForm(deps: TradeFormDeps) {
     return typed !== null ? typed : (prices[s] ?? null);
   }
 
+  /** Returns a function that puts the form back, for a trade the server refuses after the form was cleared. */
+  function captureTradeForm(): () => void {
+    const saved = {
+      symbol: formSymbol.value,
+      side: formSide.value,
+      cashSource: chosenCashSource.value,
+      edited: editedFields,
+      qty: qtyInput.value,
+      price: priceInput.value,
+      date: tradeDate.value,
+      dateEdited: tradeDateEdited,
+      total: totalInput.value,
+      pct: qtyPct.value,
+    };
+    return () => {
+      formSymbol.value = saved.symbol;
+      formSide.value = saved.side;
+      chosenCashSource.value = saved.cashSource;
+      editedFields = saved.edited;
+      qtyInput.value = saved.qty;
+      priceInput.value = saved.price;
+      tradeDate.value = saved.date;
+      tradeDateEdited = saved.dateEdited;
+      totalInput.value = saved.total;
+      qtyPct.value = saved.pct;
+    };
+  }
+
   function resetTradeForm(): void {
     formSymbol.value = 'BTC';
     formSide.value = 'buy';
+    chosenCashSource.value = 'USD';
+    editedFields = [];
     qtyInput.value = '';
     priceInput.value = '';
-    tradeDate.value = '';
+    tradeDate.value = localDateString();
+    tradeDateEdited = false;
     totalInput.value = '';
     qtyPct.value = 0;
   }
@@ -198,6 +280,7 @@ export function useTradeForm(deps: TradeFormDeps) {
     formSide,
     formSymbol,
     formCashSource,
+    formCashSources,
     qtyInput,
     priceInput,
     tradeDate,
@@ -211,10 +294,15 @@ export function useTradeForm(deps: TradeFormDeps) {
     setQtyPct,
     setPrice,
     setTotal,
+    formatTotal,
     syncPriceToSymbol,
     setFormSide,
     setCashSource,
     resolvedTradePrice,
+    resolvedCashAmount,
+    resolvedTradeTime,
+    setTradeDate,
+    captureTradeForm,
     resetTradeForm,
   };
 }

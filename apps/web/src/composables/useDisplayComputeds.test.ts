@@ -98,6 +98,48 @@ describe('the metric and chart view-models on an absent valuation', () => {
     expect(vm.metrics.value.investedPct).toBe(47.57);
   });
 
+  describe('a position row, by where its price came from', () => {
+    const row = (priceSource?: string, extra: object = {}) =>
+      makeVm({
+        valuation: () =>
+          ({
+            ...VALUATION,
+            rows: [
+              {
+                symbol: 'BTC',
+                kind: 'position',
+                qty: 1,
+                avgCost: 50,
+                currentPrice: 60,
+                value: 60,
+                pl: 10,
+                plPct: 20,
+                valueCurrency: 'USD',
+                plCurrency: 'USD',
+                priceSource,
+                ...extra,
+              },
+            ],
+          }) as never,
+      }).positionRows.value[0];
+
+    test.each([undefined, 'live'])('%s is shown plainly', (source) => {
+      expect(row(source).value).not.toContain('≈');
+      expect(row(source).cur).not.toContain('≈');
+    });
+
+    test.each(['history', 'trade', 'cost'])('%s is marked as an estimate', (source) => {
+      const shown = row(source);
+      for (const text of [shown.cur, shown.value, shown.pl, shown.plPct]) expect(text).toContain('≈');
+      expect(shown.avg).not.toContain('≈');
+    });
+
+    test('with no price at all it shows a dash, never a zero', () => {
+      const shown = row('none', { avgCost: 0, currentPrice: 0, value: 0, pl: 0, plPct: 0 });
+      expect([shown.avg, shown.cur, shown.value, shown.pl, shown.plPct]).toEqual(['—', '—', '—', '—', '—']);
+    });
+  });
+
   test('allocation colours cycle the palette and P/L colours follow the sign', () => {
     const vm = makeVm({
       valuation: () => ({

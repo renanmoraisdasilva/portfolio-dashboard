@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import type { components } from '@portfolio-dashboard/shared';
-import { createSymbolClassifier, formatMoney, formatSigned, type SymbolMap } from '@portfolio-dashboard/shared';
+import { createSymbolClassifier, formatMoney, formatSigned, localDateString, type SymbolMap } from '@portfolio-dashboard/shared';
 import { ApiError, request, useApi } from '../composables/useApi';
 import { useAlerts } from '../composables/useAlerts';
 import { useCashflow, type InterestMonth } from '../composables/useCashflow';
@@ -10,6 +10,11 @@ import { useSettings } from '../composables/useSettings';
 import { useTradeForm } from '../composables/useTradeForm';
 
 export type Trade = components['schemas']['Trade'];
+
+export interface TradeResult {
+  ok: boolean;
+  message: string;
+}
 export type CashEntry = components['schemas']['CashEntry'];
 export type { Alert, TriggeredAlert } from '../composables/useAlerts';
 export type OhlcCandle = components['schemas']['OhlcCandle'];
@@ -28,6 +33,8 @@ export type { InterestMonth };
 export interface PriceMeta {
   priceBRL?: number;
   taxaCompra?: number;
+  /** Set when this is not a current quote: the last recorded price, or the last trade's. */
+  estimatedFrom?: 'history' | 'trade';
 }
 
 export interface DashboardTrade {
@@ -116,6 +123,7 @@ export const useDashboardStore = defineStore(
       formSide,
       formSymbol,
       formCashSource,
+      formCashSources,
       qtyInput,
       priceInput,
       tradeDate,
@@ -129,10 +137,15 @@ export const useDashboardStore = defineStore(
       setQtyPct,
       setPrice,
       setTotal,
+      formatTotal,
       syncPriceToSymbol,
       setFormSide,
       setCashSource,
       resolvedTradePrice,
+      resolvedCashAmount,
+      resolvedTradeTime,
+      setTradeDate,
+      captureTradeForm,
       resetTradeForm,
     } = useTradeForm({
       classifier: () => classifier.value,
@@ -172,7 +185,7 @@ export const useDashboardStore = defineStore(
         interestDollars: interestDollars.value,
         interestReaisMonths: interestReaisMonths.value,
       }),
-      afterImport: () => reloadState(),
+      afterImport: () => reloadAfterWrite(),
     });
 
     /**
@@ -201,7 +214,7 @@ export const useDashboardStore = defineStore(
       deleteCashEntry,
       addInterestMonth,
       deleteInterestMonth,
-    } = useCashflow({ afterWrite: () => reloadState() });
+    } = useCashflow({ afterWrite: () => reloadAfterWrite() });
 
     const priceOf = (s: string): number => prices.value[s] ?? 0;
 
@@ -260,16 +273,36 @@ export const useDashboardStore = defineStore(
       history: () => history.value,
     });
 
-    async function addTrade(): Promise<string | null> {
+    /** A sale at no price: allowed, for writing off a worthless position, but rare enough to confirm. */
+    function isZeroPriceSale(): boolean {
+      return formSide.value === 'sell' && parseFloat(qtyInput.value) > 0 && resolvedTradePrice() === 0;
+    }
+
+    async function addTrade(): Promise<TradeResult> {
+      const qty = parseFloat(qtyInput.value);
+      const price = resolvedTradePrice();
+      // Checked before the form is reset, so a rejected trade keeps what was typed.
+      if (!(qty > 0)) return { ok: false, message: 'Enter a quantity greater than zero' };
+      if (price === null) return { ok: false, message: `Enter a price: there is no market quote for ${formSymbol.value}` };
+      if (price < 0) return { ok: false, message: 'The price cannot be negative' };
+      if (formSide.value === 'buy' && price === 0) return { ok: false, message: 'A buy needs a price above zero' };
+
+      const time = resolvedTradeTime();
+      if (!time) return { ok: false, message: 'The trade date cannot be in the future' };
+
       const trade: DashboardTrade = {
         symbol: formSymbol.value,
         side: formSide.value,
-        qty: parseFloat(qtyInput.value),
-        price: resolvedTradePrice(),
-        time: new Date().toISOString(),
+        qty,
+        price,
+        time,
         _tmpId: `tmp-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       };
       trades.value.push(trade);
+      // Read before the reset, which puts the asset back to BTC and so the source to USD.
+      const cashSource = formCashSource.value;
+      const cashAmount = resolvedCashAmount();
+      const restoreForm = captureTradeForm();
       resetTradeForm();
 
       try {
@@ -279,9 +312,10 @@ export const useDashboardStore = defineStore(
               symbol: trade.symbol,
               side: trade.side,
               qty: trade.qty,
-              price: trade.price ?? undefined,
+              price,
               time: trade.time,
-              cashSource: formCashSource.value,
+              cashSource,
+              cashAmount,
             },
           }),
           'POST',
@@ -292,7 +326,11 @@ export const useDashboardStore = defineStore(
         const idx = trades.value.findIndex((t) => t._tmpId === trade._tmpId);
         if (idx >= 0 && data.trade) {
           trades.value[idx] = normalizeTrade(data.trade);
-          await Promise.all([loadCashEntries(1), reloadState(), loadTriggeredAlerts()]);
+          // The trade is saved from here on. A failed refresh must not report it as
+          // failed, or it would be submitted again.
+          await Promise.all([loadCashEntries(1), reloadAfterWrite(), loadTriggeredAlerts()]).catch((err) =>
+            console.warn('[dashboard] reload after trade failed:', err),
+          );
           if (data.cashEntry) {
             const entry = data.cashEntry;
             const amount = Math.abs(entry.amount ?? 0);
@@ -300,14 +338,18 @@ export const useDashboardStore = defineStore(
               entry.currency === 'BRL'
                 ? amount.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
                 : amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-            return `Trade recorded. Cash ${trade.side === 'buy' ? 'deducted' : 'added'}: ${entry.currency === 'BRL' ? 'R$ ' : '$'}${formatted} ${entry.currency}`;
+            return {
+              ok: true,
+              message: `Trade recorded. Cash ${trade.side === 'buy' ? 'deducted' : 'added'}: ${entry.currency === 'BRL' ? 'R$ ' : '$'}${formatted} ${entry.currency}`,
+            };
           }
         }
-        return null;
+        return { ok: true, message: 'Trade recorded' };
       } catch (err) {
         console.warn('[dashboard] add trade failed:', err);
+        restoreForm();
         await reloadState().catch(() => undefined);
-        return err instanceof ApiError ? err.message : `Error: ${String(err)}`;
+        return { ok: false, message: err instanceof ApiError ? err.message : `Error: ${String(err)}` };
       }
     }
 
@@ -315,20 +357,23 @@ export const useDashboardStore = defineStore(
       deleteTradeIndex.value = index;
     }
 
-    async function confirmDeleteTrade(): Promise<void> {
+    /** Returns why the trade could not be deleted, or null. A refused trade stays in the list. */
+    async function confirmDeleteTrade(): Promise<string | null> {
       const idx = deleteTradeIndex.value;
-      if (idx === null) return;
+      if (idx === null) return null;
       const t = trades.value[idx];
+      deleteTradeIndex.value = null;
       if (t?.id) {
         try {
           await request(api.DELETE('/trades/{id}', { params: { path: { id: t.id } } }), 'DELETE', '/trades/{id}');
         } catch (err) {
-          console.warn('[dashboard] delete trade failed on the server, removing locally:', err);
+          console.warn('[dashboard] delete trade failed:', err);
+          return err instanceof ApiError ? err.message : 'Failed to delete trade';
         }
       }
       trades.value.splice(idx, 1);
-      deleteTradeIndex.value = null;
-      await reloadState().catch((err) => console.warn('[dashboard] reload after delete failed:', err));
+      await reloadAfterWrite().catch((err) => console.warn('[dashboard] reload after delete failed:', err));
+      return null;
     }
 
     async function loadSymbols(): Promise<void> {
@@ -376,22 +421,39 @@ export const useDashboardStore = defineStore(
       if (typeof nextPrices.BRLUSD === 'number') brlUsdRate.value = nextPrices.BRLUSD;
       if (typeof nextPrices.CDI === 'number') cdiRate.value = nextPrices.CDI;
 
-      const stale: string[] = [];
-      for (const s of symbolList.value.length > 0 ? symbolList.value : Object.keys(nextPrices)) {
+      const held = new Set(trades.value.map((t) => t.symbol));
+      const estimated = Object.keys(nextMeta).filter((s) => nextMeta[s].estimatedFrom && s !== 'BRLUSD');
+      const unpriced = [...held].filter((s) => !(nextPrices[s] > 0));
+      const stale = Object.keys(nextPrices).filter((s) => {
         const ts = nextTs[s];
-        const value = nextPrices[s];
-        if (ts === undefined || ts === null) {
-          if (value === undefined || value === 0) stale.push(`${s} (no timestamp)`);
-        } else if (Date.now() - ts > ttl) {
-          stale.push(`${s} (${Math.round((Date.now() - ts) / 60000)}m)`);
-        }
+        return !nextMeta[s]?.estimatedFrom && typeof ts === 'number' && Date.now() - ts > ttl;
+      });
+
+      const warnings: string[] = [];
+      if (estimated.length > 0) {
+        const label = (s: string): string =>
+          `${s} (${nextMeta[s].estimatedFrom === 'trade' ? 'last trade' : 'last recorded price'})`;
+        warnings.push(`No current price for ${estimated.map(label).join(', ')}. Values marked ≈ are estimates.`);
       }
-      staleWarning.value = stale.length > 0 ? `Price may be stale for: ${stale.join(', ')}. Displaying cached values.` : null;
+      if (unpriced.length > 0) warnings.push(`No price has ever been recorded for ${unpriced.join(', ')}.`);
+      if (stale.length > 0) {
+        const age = (s: string): string => `${s} (${Math.round((Date.now() - nextTs[s]) / 60000)}m)`;
+        warnings.push(`Price may be stale for: ${stale.map(age).join(', ')}. Displaying cached values.`);
+      }
+      if (!(nextPrices.BRLUSD > 0))
+        warnings.push('No BRL/USD rate has ever been recorded, so BRL amounts are counted 1:1 in USD totals.');
+      else if (nextMeta.BRLUSD?.estimatedFrom) warnings.push('No current BRL/USD rate. Using the last one recorded.');
+      staleWarning.value = warnings.length > 0 ? warnings.join(' ') : null;
 
       const zeroed = Object.keys(nextPrices).filter((k) => nextPrices[k] == null || nextPrices[k] === 0);
       if (zeroed.length > 0) {
         priceError.value = `Price for ${zeroed.join(', ')} is 0. This usually means the price could not be fetched.`;
       }
+    }
+
+    /** After anything that changes trades or cash: the cards and positions come from the valuation. */
+    async function reloadAfterWrite(): Promise<void> {
+      await Promise.all([reloadState(), loadValuation()]);
     }
 
     async function reloadState(): Promise<void> {
@@ -447,7 +509,7 @@ export const useDashboardStore = defineStore(
         await Promise.all([reloadState(), loadSymbols()]);
         await refresh();
         await Promise.all([loadAlerts(), loadTriggeredAlerts(), loadCashEntries()]);
-        if (!tradeDate.value) tradeDate.value = new Date().toISOString().slice(0, 10);
+        if (!tradeDate.value) tradeDate.value = localDateString();
       } catch (err) {
         console.warn('[dashboard] load failed:', err);
         priceError.value = err instanceof ApiError ? err.message : 'Could not load the dashboard';
@@ -526,6 +588,7 @@ export const useDashboardStore = defineStore(
       formSide,
       formSymbol,
       formCashSource,
+      formCashSources,
       qtyInput,
       priceInput,
       tradeDate,
@@ -554,11 +617,16 @@ export const useDashboardStore = defineStore(
       qtyFromPct,
       pctFromQty,
       resolvedTradePrice,
+      resolvedCashAmount,
+      resolvedTradeTime,
+      setTradeDate,
+      captureTradeForm,
       load,
       refresh,
       reloadState,
       fetchPrices,
       addTrade,
+      isZeroPriceSale,
       requestDeleteTrade,
       confirmDeleteTrade,
       addInterestMonth,
@@ -584,6 +652,7 @@ export const useDashboardStore = defineStore(
       setQtyPct,
       setPrice,
       setTotal,
+      formatTotal,
       syncPriceToSymbol,
       setFormSide,
       setCashSource,

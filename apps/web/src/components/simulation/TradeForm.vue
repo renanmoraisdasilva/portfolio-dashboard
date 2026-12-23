@@ -38,7 +38,7 @@ function onAssetChange(event: Event): void {
   store.syncPriceToSymbol();
 }
 
-function onTotalChange(event: Event): void {
+function onTotalInput(event: Event): void {
   store.setTotal((event.target as HTMLInputElement).value);
 }
 
@@ -89,7 +89,7 @@ function setCashSource(source: CashSource): void {
           step="0.0001"
           placeholder="0.0000"
           :value="store.qtyInput"
-          @change="store.setQty(($event.target as HTMLInputElement).value)"
+          @input="store.setQty(($event.target as HTMLInputElement).value)"
         />
         <button type="button" @click="step('qty', 1)">+</button>
       </div>
@@ -116,7 +116,8 @@ function setCashSource(source: CashSource): void {
           :placeholder="store.cashSource === 'USD' ? 'USD' : 'BRL'"
           style="text-align: right; width: 100%"
           :value="store.totalInput"
-          @change="onTotalChange"
+          @input="onTotalInput"
+          @change="store.formatTotal()"
         />
       </div>
 
@@ -136,7 +137,8 @@ function setCashSource(source: CashSource): void {
           placeholder="use scenario price"
           style="text-align: right"
           :value="store.priceInput"
-          @change="store.setPriceInput(($event.target as HTMLInputElement).value)"
+          @input="store.setPriceInput(($event.target as HTMLInputElement).value)"
+          @change="store.formatPriceInput()"
         />
         <button type="button" @click="step('price', 1)">+</button>
       </div>

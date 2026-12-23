@@ -89,15 +89,113 @@ describe('TradeForm — prices are read in the currency they show', () => {
   test('the cash source toggle re-expresses the typed total', async () => {
     const { store, wrapper } = await mountForm();
     await wrapper.find('input[placeholder="USD"]').setValue('1,000.00');
-    expect(store.qtyInput).toBe(String(+(1_000 / 60_000).toFixed(4)));
+    expect(store.qtyInput).toBe(String(+(1_000 / 60_000).toFixed(8)));
 
     await findChip(wrapper, 'BRL').trigger('click');
 
     expect(store.totalInput).toBe(formatMoney(5_000, 'BRL')); // 1000 USD at 0.2
-    expect(store.qtyInput).toBe(String(+(1_000 / 60_000).toFixed(4)));
+    expect(store.qtyInput).toBe(String(+(1_000 / 60_000).toFixed(8)));
     expect(wrapper.find('input[placeholder="BRL"]').attributes('placeholder')).toBe('BRL');
     expect(findChip(wrapper, 'BRL').classes()).toContain('active');
     expect(findChip(wrapper, 'USD').classes()).not.toContain('active');
+  });
+});
+
+describe('TradeForm — quantity, price and total', () => {
+  const field = {
+    qty: 'input[placeholder="0.0000"]',
+    price: 'input[placeholder="use scenario price"]',
+    total: 'input[placeholder="USD"]',
+  };
+  const type = async (wrapper: VueWrapper, name: keyof typeof field, value: string) => {
+    const input = wrapper.find<HTMLInputElement>(field[name]);
+    input.element.value = value;
+    await input.trigger('input');
+  };
+
+  test('quantity and price give the total', async () => {
+    const { store, wrapper } = await mountForm();
+    await type(wrapper, 'qty', '2');
+    await type(wrapper, 'price', '100');
+    expect(store.totalInput).toBe(formatMoney(200, 'USD'));
+  });
+
+  test('quantity and total give the price, and the quantity stays as typed', async () => {
+    const { store, wrapper } = await mountForm();
+    await type(wrapper, 'qty', '2');
+    await type(wrapper, 'total', '500');
+    expect(store.qtyInput).toBe('2');
+    expect(store.priceInput).toBe(formatMoney(250, 'USD'));
+  });
+
+  test('price and total give the quantity, and the trade costs exactly the total', async () => {
+    const { store, wrapper } = await mountForm();
+    vi.spyOn(window, 'alert').mockImplementation(() => {});
+    await type(wrapper, 'price', '64002');
+    await type(wrapper, 'total', '1000');
+    expect(store.qtyInput).toBe(String(+(1_000 / 64_002).toFixed(8)));
+
+    const before = store.simCashDollars;
+    await findButton(wrapper, 'Simulate Trade').trigger('click');
+    expect(store.simCashDollars).toBe(before - 1_000);
+  });
+
+  test('a third edit replaces the oldest, so the last two are always the truth', async () => {
+    const { store, wrapper } = await mountForm();
+    await type(wrapper, 'qty', '2');
+    await type(wrapper, 'price', '100');
+    await type(wrapper, 'total', '500');
+    expect(store.qtyInput).toBe('5');
+    await type(wrapper, 'qty', '10');
+    expect(store.priceInput).toBe(formatMoney(50, 'USD'));
+  });
+
+  test('a calculated price keeps its decimals, so the total still holds', async () => {
+    const { store, wrapper } = await mountForm();
+    await type(wrapper, 'qty', '3');
+    await type(wrapper, 'total', '100');
+    expect(store.priceInput).toBe(formatMoney(33.33333333, 'USD', 8));
+  });
+
+  test('the price and total are formatted on leaving the field, not while typing', async () => {
+    const { store, wrapper } = await mountForm();
+    await type(wrapper, 'price', '1000');
+    expect(store.priceInput).toBe('1000');
+    await wrapper.find(field.price).trigger('change');
+    expect(store.priceInput).toBe(formatMoney(1_000, 'USD'));
+  });
+
+  test('clearing a field leaves it empty, so it can be retyped', async () => {
+    const { store, wrapper } = await mountForm();
+    await type(wrapper, 'qty', '2');
+    await type(wrapper, 'total', '500');
+    await type(wrapper, 'qty', '');
+    expect(store.qtyInput).toBe('');
+    await type(wrapper, 'qty', '4');
+    expect(store.priceInput).toBe(formatMoney(125, 'USD'));
+  });
+
+  test('the slider follows a calculated quantity, and moving it sets the total', async () => {
+    const { store, wrapper } = await mountForm();
+    await type(wrapper, 'price', '100');
+    await type(wrapper, 'total', '50000');
+    expect(store.qtyPct).toBe(50); // half of the $100,000 scenario cash
+
+    await wrapper.find<HTMLInputElement>('input[type="range"]').setValue('10');
+    expect(store.priceInput).toBe('100');
+    expect(store.totalInput).toBe(formatMoney(10_000, 'USD'));
+  });
+
+  test('spending the whole balance is not refused over rounding', async () => {
+    const { store, wrapper } = await mountForm();
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    await type(wrapper, 'price', '60000');
+    await type(wrapper, 'total', '100000');
+
+    await findButton(wrapper, 'Simulate Trade').trigger('click');
+
+    expect(alert).not.toHaveBeenCalled();
+    expect(store.simCashDollars).toBeCloseTo(0, 1);
   });
 });
 
@@ -110,15 +208,15 @@ describe('TradeForm — submitting a simulated trade', () => {
     // Regression: the form used to leave the quantity empty and let
     // `addTrade` read this field with `parseFloat`, which stopped at the
     // comma and priced the trade on 1.
-    expect(store.qtyInput).toBe(String(+(1_234.56 / 60_000).toFixed(4)));
+    expect(store.qtyInput).toBe(String(+(1_234.56 / 60_000).toFixed(8)));
 
     await findButton(wrapper, 'Simulate Trade').trigger('click');
 
     expect(wrapper.emitted('add')).toHaveLength(1);
     expect(alert).not.toHaveBeenCalled();
     expect(store.simTrades).toHaveLength(1);
-    expect(store.simTrades[0]).toMatchObject({ symbol: 'BTC', side: 'buy', qty: 0.0206, price: 60_000 });
-    expect(store.simCashDollars).toBe(98_764); // 100000 − 0.0206 × 60000, rounded to cents
+    expect(store.simTrades[0]).toMatchObject({ symbol: 'BTC', side: 'buy', qty: 0.020576, price: 60_000 });
+    expect(store.simCashDollars).toBe(98_765.44); // exactly the total typed
   });
 
   test('a total with no quantity is parsed as money by addTrade itself', async () => {
@@ -136,7 +234,7 @@ describe('TradeForm — submitting a simulated trade', () => {
     expect(alert).not.toHaveBeenCalled();
     expect(wrapper.emitted('add')).toHaveLength(1);
     expect(store.simTrades).toHaveLength(1);
-    expect(store.simTrades[0].qty).toBe(0.0206);
+    expect(store.simTrades[0].qty).toBe(0.020576);
   });
 
   test('a trade the scenario cannot afford alerts instead of recording', async () => {

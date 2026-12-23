@@ -123,15 +123,16 @@ export function useDisplayComputeds(deps: DisplayComputedsDeps) {
       .map((row) => {
         const brl = row.valueCurrency === 'BRL';
         const money = (amount: number): string => legacyAmount(amount, brl ? 'BRL' : 'USD');
-        const pl = legacySigned(row.pl, row.plCurrency);
+        const unknown = row.priceSource === 'none';
+        const estimate = row.priceSource === 'history' || row.priceSource === 'trade' || row.priceSource === 'cost' ? '≈ ' : '';
         return {
           symbol: row.symbol,
           qty: row.qty.toFixed(4),
-          avg: money(row.avgCost),
-          cur: money(row.currentPrice),
-          value: money(row.value),
-          pl,
-          plPct: `${row.plPct >= 0 ? '+' : ''}${row.plPct.toFixed(2)}%`,
+          avg: row.avgCost > 0 ? money(row.avgCost) : '—',
+          cur: unknown ? '—' : `${estimate}${money(row.currentPrice)}`,
+          value: unknown ? '—' : `${estimate}${money(row.value)}`,
+          pl: unknown ? '—' : `${estimate}${legacySigned(row.pl, row.plCurrency)}`,
+          plPct: unknown ? '—' : `${estimate}${row.plPct >= 0 ? '+' : ''}${row.plPct.toFixed(2)}%`,
           positive: row.pl >= 0,
         };
       }),
