@@ -63,6 +63,11 @@ deleting a trade left its proceeds in the balance permanently — cash, _investe
 and _total_ each inflated by the sale amount, never coming back down. It is the
 kind of bug that reads as a rounding error for months.
 
+The server also refuses what could not have happened: a sale with no holding on its
+date, a buy with no cash on its date, or a delete that would leave a later trade
+uncovered. Open financial follow-ups are tracked in
+[docs/BUG-FINDINGS.md](docs/BUG-FINDINGS.md).
+
 ---
 
 ## The application
@@ -130,7 +135,7 @@ development.
 
 ## What is built today
 
-- **427 tests across 22 suites**, plus 6 Playwright browser tests that drive the
+- **Over 1,000 tests across 48 suites**, plus 21 Playwright browser tests that drive the
   built bundle against a temporary database.
 - **14 API route modules** behind an OpenAPI contract, with a generated typed
   client and a test that fails the build when a route is undocumented.
@@ -147,6 +152,7 @@ development.
 
 ```bash
 npm install
+npm run build             # the server serves the built frontend
 npm run seed:local        # optional: import the synthetic fixture
 npm run dev               # http://localhost:3000
 ```

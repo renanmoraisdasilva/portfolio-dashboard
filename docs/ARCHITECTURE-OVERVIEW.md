@@ -292,7 +292,10 @@ exposure rather than after it: the port being published beyond the local
 network, a public domain or reverse proxy routing to it, or any endpoint
 starting to accept a credential. Note also that CORS constrains browsers only —
 `curl` ignores it — so an open CORS is never evidence that a port is safe to
-publish. See "Authentication and exposure" in [AGENTS.md](../AGENTS.md).
+publish. The reverse also applies: open CORS lets a page on any website try to call
+the API from your own browser, so being local-only does not rule that out, and this
+is recorded in [BUG-FINDINGS.md](BUG-FINDINGS.md). See "Authentication and exposure"
+in [AGENTS.md](../AGENTS.md).
 
 ## Scalability learning path
 

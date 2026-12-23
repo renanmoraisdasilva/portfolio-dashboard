@@ -27,6 +27,7 @@ this project clones and runs.
 git clone https://github.com/<you>/portfolio-dashboard.git
 cd portfolio-dashboard
 npm install
+npm run build             # the server serves the built frontend; without this, / is a 404
 npm run seed:local        # import the synthetic fixture into an empty database
 npm run dev               # http://localhost:3000
 ```
@@ -35,10 +36,30 @@ Migrations run automatically on first start, so `npm run seed:local` is optional
 Without it you get an empty portfolio and the pages render their empty states —
 which is a legitimate way to look at the app, just not the interesting one.
 
+### Mock prices
+
+Without the worker and live quotes, every asset shows a price of zero. To try the app
+with realistic numbers on sample data:
+
+```bash
+npm run mock:prices                # current prices and 400 days of history
+npm run mock:prices -- --watch     # the same, then keep prices moving until stopped
+npm run mock:prices -- --remove    # delete them again
+```
+
+The script refuses to touch a database that holds real price history. Do not run the
+worker at the same time, because it overwrites these prices with live ones.
+
 ### Two processes, one database
 
-`npm run dev` starts **only the web process**. The worker is a separate entry
-point:
+`npm run dev` currently starts **both the web process and the worker**, and the port
+only opens once the worker's first jobs finish. To run only the web process:
+
+```bash
+APP_ROLE=web npm run dev
+```
+
+The worker is also a separate entry point, which is how production runs it:
 
 ```bash
 npm run start:worker
@@ -47,8 +68,8 @@ npm run start:worker
 They are independent by design. The web process serves HTTP; the worker runs the
 scheduled jobs (price refresh every 8 minutes, a portfolio snapshot every 30
 minutes, analytics once a day). Running the worker while you are editing means
-snapshots land in your development database from prices you did not ask for, so
-it is kept out of `npm run dev` on purpose.
+snapshots land in your development database from prices you did not ask for, and
+it overwrites mock prices, so `APP_ROLE=web` is usually what you want.
 
 Both processes open the same SQLite file, and `db.ts` sets `journal_mode = WAL`.
 One writer at a time is the whole concurrency model, which is sufficient for a
@@ -93,7 +114,7 @@ the store tests run in jsdom against a stubbed API client.
 | `npm run start:worker`                  | the worker process on its own                          |
 | `npm run dev:web`                       | Vite dev server, on `:5173`                            |
 | `npm run build`                         | shared → API → web                                     |
-| `npm test`                              | Vitest across all three workspaces (427 tests)         |
+| `npm test`                              | Vitest across all three workspaces (over 1,000 tests)  |
 | `npm run test:coverage`                 | …with coverage against the 80% gate                    |
 | `npm run test:e2e`                      | Playwright smoke tests (needs a build first)           |
 | `npm run lint` / `npm run format:check` | ESLint and Prettier                                    |
@@ -167,6 +188,28 @@ Three things to know before you build on it:
 More in [BACKEND.md](BACKEND.md).
 
 ---
+
+## Auditing your data
+
+`npm run audit:data` reports trades and cash that the app's rules would refuse today, such
+as sales larger than the holding, trades with no price, or cash that went negative. These
+can predate the rules, which are only checked when something changes. It changes nothing.
+
+Run it on a copy of the database. A plain file copy can miss recent data held in the WAL
+file, so take the copy with SQLite's `backup()`:
+
+```bash
+docker compose exec portfolio node -e "const D=require('better-sqlite3');new D('/app/apps/api/data/portfolio.db',{readonly:true}).backup('/tmp/audit.db').then(()=>process.exit())"
+docker compose cp portfolio:/tmp/audit.db ./audit.db
+docker compose exec portfolio rm /tmp/audit.db
+
+npm run build                      # the audit reads the built symbol config
+npm run audit:data -- ./audit.db   # add --all to list every row, or --json
+```
+
+Exit code 0 means no problems, 2 means problems were found, and 1 means it could not run.
+It cannot detect a trade saved with the wrong date or market price, so compare those with
+your broker records. The copy holds your full portfolio, so delete it when you are done.
 
 ## Backup and restore
 

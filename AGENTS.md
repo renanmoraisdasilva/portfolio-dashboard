@@ -1,6 +1,6 @@
 # Portfolio Dashboard — Agent Instructions
 
-A full-stack portfolio dashboard. Backend: TypeScript + Express + SQLite (via **Drizzle ORM + better-sqlite3**). Frontend: vanilla HTML/CSS/JS (no framework).
+A full-stack portfolio dashboard. Backend: TypeScript + Express + SQLite (via **Drizzle ORM + better-sqlite3**). Frontend: Vue 3 + TypeScript + Vite (`apps/web`), with Pinia stores. Financial rules and open follow-ups are tracked in [docs/BUG-FINDINGS.md](docs/BUG-FINDINGS.md).
 
 ## Quick start
 
@@ -8,7 +8,8 @@ Run everything from the **repository root** (npm workspaces):
 
 ```bash
 npm install            # installs apps/api + apps/web + packages/* into the root node_modules
-npm run dev            # dev server with hot reload (tsx watch), port 3000
+npm run build          # needed once before the app will load: the server serves apps/web/dist
+npm run dev            # API with hot reload (tsx watch), port 3000. Also runs the worker; APP_ROLE=web skips it
 npm run dev:web        # Vite dev server for the Vue app, port 5173, proxying /api → :3000
 ```
 
@@ -29,10 +30,13 @@ npm run test:watch     # the same, in watch mode
 npm run audit          # dependency audit; currently 0 vulnerabilities (see pitfalls if it is ever non-zero)
 npm run test:e2e       # Playwright smoke tests (needs a build first; see e2e/README)
 npm run test:coverage  # coverage report; thresholds: 80% on all metrics
+npm run test:coverage:full  # coverage of all of src/, with no threshold: the number to quote
 npm run check          # build + test in one command (what CI runs)
 npm run db:generate    # generate Drizzle migration from schema.ts changes
 npm run db:migrate     # apply pending schema migrations without starting the server
 npm run db:studio      # open Drizzle Studio (local DB browser)
+npm run mock:prices    # fill the local database with mock prices; --watch keeps them moving, --remove deletes them
+npm run audit:data     # read-only report of records today's rules would refuse; pass a path to a copy of the database
 ```
 
 ## Architecture
@@ -58,6 +62,7 @@ apps/api/src/
     symbols.ts          # SYMBOLS registry: id → { name, type, coingeckoId, yahooTicker, … }
   services/
     priceFetcher.ts        # Multi-source price fetcher (CoinGecko → crypto, Yahoo → stocks, exchangerate-api → BRLUSD); 8-min cache; appends to price_ticks
+    resolvedPrices.ts      # Best known price per symbol, for display: quote, last tick, then last trade
     historyManager.ts      # Snapshot portfolio value every 30 min; delegates math to portfolioCalculator; exposes recomputeHistoryAt(ts)
     portfolioCalculator.ts # Binding shim: binds the shared calculator (packages/shared) to src/config/symbols.ts
     analyticsService.ts    # Batch computation of return%, drawdown, Sharpe ratio per period; stores in analytics_snapshots
@@ -177,7 +182,8 @@ Key fields per symbol:
 
 - `type: 'crypto' | 'stock' | 'currency'` — determines which price source is used
 - `coingeckoId` — set for crypto assets; drives CoinGecko price fetching (derived automatically in `priceFetcher.ts`)
-- `yahooTicker` + `historicalFallbacks` — Yahoo Finance tickers tried in order for price history
+- `yahooTicker` + `historicalFallbacks` — Yahoo Finance tickers tried in order. Some are São Paulo listings priced in reais, so a reply whose `meta.currency` is not the asset's own currency is rejected
+- `denominatedInBRL` and `type` — decide which balance can pay: crypto can use USD or BRL, BRL assets only BRL, everything else only USD (`cashSourcesFor` in `packages/shared/src/domain/money.ts`, used by both the form and the server)
 - `currency` type symbols (`BRLUSD`) are excluded from tradeable asset lists but shown separately
 
 ### Schema migrations
@@ -225,6 +231,10 @@ application. A single-user dashboard reachable only from the operator's own
 machine does not need an auth layer, and adding one would introduce a
 credential that the rest of this stack — no users, no accounts, a SQLite file
 — is not built to manage.
+
+The network boundary does not cover the browser. With `cors()` open, a page on any
+website may be able to call the API from inside it, which is recorded in
+`docs/BUG-FINDINGS.md` and not yet decided.
 
 The decision is scoped, and each of these conditions ends it. When one
 becomes true, authentication lands **before** the exposure, not after:
@@ -524,8 +534,31 @@ symbol=? AND days=? AND interval=?` had no `ORDER BY`, so it returned the
     unauthenticated request mint unbounded time series - and this app is on a
     public host with open CORS. Unmatched requests now share one `unmatched`
     label.
+- **Rules on trades and cash are enforced by the server, at the date of the change.**
+  A buy needs a positive price and enough cash on its date, and a sale needs the
+  holding on its date. Neither may leave a later trade uncovered, so deleting a buy
+  a later sale needs, a sale whose proceeds were spent, or a deposit later spending
+  relies on is a `409`, as is deleting a cash entry that belongs to a trade. Only a
+  change for the worse is refused, so records already wrong can be cleaned up. A
+  deposit dated the same day counts whatever hour a buy was entered, because dated
+  deposits are stored at noon and trades keep their time of day. A restore does not
+  check any of this yet (FU-3 in `docs/BUG-FINDINGS.md`).
+- **Crypto keeps its USD price when paid from BRL.** Only the cash entry is in BRL,
+  for the exact amount the form sends as `cashAmount`. A request without one uses
+  the rate on the trade's date, and is refused if there is none.
+- **A held asset is never valued at zero for lack of a quote.** `resolvePrices` uses
+  the quote, then the last tick, then the last trade, and `computeValuation` then
+  falls back to cost. This is for display only: history snapshots and alerts read
+  `price_cache` directly, so an estimate is never saved or acted on as fact. A
+  snapshot is also refused when there is BRL to convert and no rate.
+- **Last two of quantity, price and total are the truth** on both trade forms, and
+  the third is calculated (`calculatedTradeField` in `tradeForm.ts`). Calculated
+  values keep enough decimals for a typed total to hold.
+- **`triggered_at` stays set until the price recovers.** Dismissing an alert sets
+  `is_dismissed` but leaves `triggered_at`, so it stays quiet for that crossing. The
+  next check after the price recovers clears `triggered_at`, which re-arms it.
 - **`alerts.is_active` and `alerts.is_dismissed` are `NOT NULL`.**
-  `checkAndTriggerAlerts` compares `is_dismissed === 0`; a NULL compared `false`,
+  `checkAndTriggerAlerts` used to compare `is_dismissed === 0`; a NULL compared `false`,
   so a row that omitted the column — a restored backup, or any insert leaving it
   out — read as _never triggered_ and re-notified on every 8-minute cycle.
   Migration `0007` coalesces both columns during the copy (the generated SQL
@@ -802,11 +835,11 @@ gates at 80% over a hand-listed `coverage.include` — a set of files that each 
 tests behind them. That gate says nothing about the rest of `src/`, so
 `npm run test:coverage:full` reports all of `src/` with no threshold, and that is
 the number to quote when asked how much of the codebase is tested. It currently
-reads about 31% statements, and the gap is almost entirely Vue single-file
-components: only three are mounted by a test (`ChartCanvas`, `AddTradeForm`,
-`TradeForm`), so `MetricCards.vue`, `PositionsTable.vue` and
+reads about 63% statements, and the largest gap is Vue single-file components:
+six are mounted by a test (`ChartCanvas`, `AddTradeForm`, `TradeForm`, `CashPanel`,
+`SettingsModal`, `AlertsPanel`), so `MetricCards.vue`, `PositionsTable.vue` and
 every view read 0%. Those are genuinely uncovered, not unmeasurable. `domain/` is
-at ~99.7% and `useApi.ts` at 100%. `scripts/config-integrity.test.ts` fails if the
+at ~99.4%. `scripts/config-integrity.test.ts` fails if the
 include list names a file that does not exist — `cashBackfill.ts` sat there after
 the file was deleted, and a pattern matching nothing is a valid pattern, so
 nothing else noticed.
