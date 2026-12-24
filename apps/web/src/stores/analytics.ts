@@ -1,173 +1,107 @@
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
-import type { components } from '@portfolio-dashboard/shared';
-import { computePnlReturns, stdDev } from '@portfolio-dashboard/shared';
-import { useApi, ApiError, request } from '../composables/useApi';
+import { ref, watch } from 'vue';
+import { ANALYTICS_PERIODS, type AnalyticsPeriod, type ReportCurrency, type components } from '@portfolio-dashboard/shared';
+import { ApiError, request, useApi } from '../composables/useApi';
 
-export type AnalyticsSnapshot = components['schemas']['AnalyticsSnapshot'];
-export type HistoryPoint = components['schemas']['HistoryPoint'];
-export type CashEntry = components['schemas']['CashEntry'];
+export type AnalyticsReport = components['schemas']['AnalyticsReport'];
+export type AnalyticsPerformance = components['schemas']['AnalyticsPerformance'];
+export type EmergencyFundSetting = components['schemas']['EmergencyFundSetting'];
 
-export interface CostVsMarket {
-  [symbol: string]: { cost: number; market: number };
-}
+export const PERIODS = ANALYTICS_PERIODS;
+export const TABS = ['overview', 'risk', 'cash', 'holdings'] as const;
+export type AnalyticsTab = (typeof TABS)[number];
 
-export interface CashContext {
-  cashUSD: number;
-  cashBRL: number;
-  cashUSDNative: number;
-  brlUsd: number;
-}
+export const PERIOD_LABELS: Record<AnalyticsPeriod, string> = {
+  '1W': 'past week',
+  '1M': 'past month',
+  '3M': 'past 3 months',
+  YTD: 'this year',
+  '1Y': 'past year',
+  ALL: 'since you started',
+};
 
-export const EMERGENCY_FUND_USD = 50_000;
+/**
+ * The analytics page reads one server-computed report per period and currency.
+ * Nothing here does arithmetic on it: the store only chooses what to ask for,
+ * and drops a reply that a newer request has overtaken. The emergency-fund
+ * target is a server setting (it travels with the data and the backup), read
+ * back through the report.
+ */
+export const useAnalyticsStore = defineStore(
+  'analytics',
+  () => {
+    const api = useApi();
 
-export const CASH_CHART_MODE = {
-  ASSETS_CASH: 'assets-cash',
-  CASH_CURRENCIES: 'cash-currencies',
-} as const;
-export type CashChartMode = (typeof CASH_CHART_MODE)[keyof typeof CASH_CHART_MODE];
+    // View preferences only, persisted per browser under names distinct from other stores' keys.
+    const analyticsPeriod = ref<AnalyticsPeriod>('ALL');
+    const analyticsCurrency = ref<ReportCurrency>('USD');
 
-export const PERIODS = [
-  { id: '1W', range: 'week' },
-  { id: '1M', range: 'month' },
-  { id: '3M', range: '6months' },
-  { id: '1Y', range: 'year' },
-  { id: 'ALL', range: 'all' },
-] as const;
+    const report = ref<AnalyticsReport | null>(null);
+    const loading = ref(false);
+    const error = ref<string | null>(null);
+    let latestRequest = 0;
 
-export type PeriodId = (typeof PERIODS)[number]['id'];
+    async function load(): Promise<void> {
+      // Values restored from localStorage are not trusted to still be valid.
+      if (!PERIODS.includes(analyticsPeriod.value)) analyticsPeriod.value = 'ALL';
+      if (analyticsCurrency.value !== 'USD' && analyticsCurrency.value !== 'BRL') analyticsCurrency.value = 'USD';
 
-function parseCostVsMarket(json: string | null | undefined): CostVsMarket {
-  if (!json) return {};
-  try {
-    const parsed: unknown = JSON.parse(json);
-    return parsed && typeof parsed === 'object' ? (parsed as CostVsMarket) : {};
-  } catch {
-    return {};
-  }
-}
-
-export const useAnalyticsStore = defineStore('analytics', () => {
-  const api = useApi();
-
-  const period = ref<PeriodId>('3M');
-  const snapshots = ref<Record<string, AnalyticsSnapshot | undefined>>({});
-  const history = ref<HistoryPoint[]>([]);
-  const cashContext = ref<CashContext | null>(null);
-  const cashEntries = ref<CashEntry[]>([]);
-  const cashChartMode = ref<CashChartMode>(CASH_CHART_MODE.ASSETS_CASH);
-  const online = ref(false);
-  const loading = ref(false);
-  const loadingHistory = ref(false);
-  const error = ref<string | null>(null);
-
-  const active = computed<AnalyticsSnapshot | null>(() => snapshots.value[period.value] ?? null);
-  const range = computed(() => PERIODS.find((p) => p.id === period.value)?.range ?? 'all');
-  const costVsMarket = computed(() => parseCostVsMarket(active.value?.cost_vs_market_json));
-
-  const assetsUSD = computed(() => Object.values(costVsMarket.value).reduce((sum, row) => sum + (Number(row.market) || 0), 0));
-  const cashUSD = computed(() => Number(cashContext.value?.cashUSD ?? 0));
-  const totalUSD = computed(() => assetsUSD.value + cashUSD.value);
-  const cashPct = computed(() => (totalUSD.value > 0 ? (cashUSD.value / totalUSD.value) * 100 : 0));
-  const deployableCashUSD = computed(() => Math.max(0, cashUSD.value - EMERGENCY_FUND_USD));
-  const deployableCashPct = computed(() => (totalUSD.value > 0 ? (deployableCashUSD.value / totalUSD.value) * 100 : 0));
-  const emergencyCoverage = computed(() => (EMERGENCY_FUND_USD > 0 ? cashUSD.value / EMERGENCY_FUND_USD : 0));
-  const maxAssetAllocPct = computed(() => {
-    const rows = Object.values(costVsMarket.value).map((row) => Number(row.market) || 0);
-    if (!assetsUSD.value) return 0;
-    return Math.max(...rows.map((market) => (market / assetsUSD.value) * 100));
-  });
-  const pnlStdPct = computed(() => stdDev(computePnlReturns(history.value)) * 100);
-
-  async function load(): Promise<void> {
-    loading.value = true;
-    error.value = null;
-
-    try {
-      const [snapshotsPayload, state, prices, entries] = await Promise.all([
-        request(api.GET('/analytics'), 'GET', '/analytics'),
-        request(api.GET('/cash'), 'GET', '/cash'),
-        request(api.GET('/prices'), 'GET', '/prices'),
-        request(api.GET('/cash/entries'), 'GET', '/cash/entries'),
-      ]);
-
-      if (!snapshotsPayload || !Array.isArray(snapshotsPayload.snapshots)) {
-        throw new ApiError('GET', '/analytics', 200, 'Malformed payload: snapshots missing');
+      const requestId = ++latestRequest;
+      loading.value = true;
+      error.value = null;
+      try {
+        const data = await request(
+          api.GET('/analytics', {
+            params: {
+              query: { period: analyticsPeriod.value, currency: analyticsCurrency.value },
+            },
+          }),
+          'GET',
+          '/analytics',
+        );
+        if (requestId !== latestRequest) return;
+        report.value = data;
+      } catch (err) {
+        if (requestId !== latestRequest) return;
+        error.value = err instanceof ApiError ? err.message : 'Could not load analytics';
+        console.warn('[analytics] load failed:', err);
+      } finally {
+        if (requestId === latestRequest) loading.value = false;
       }
-
-      const next: Record<string, AnalyticsSnapshot> = {};
-      for (const snap of snapshotsPayload.snapshots) {
-        if (snap.period) next[snap.period] = snap as AnalyticsSnapshot;
-      }
-      snapshots.value = next;
-      online.value = true;
-
-      if (state && prices) {
-        const brlUsd = typeof prices.BRLUSD === 'number' ? prices.BRLUSD : 1;
-        const cashBRL = Number(state.cashReais) || 0;
-        const cashUSDNative = Number(state.cashDollars) || 0;
-        cashContext.value = {
-          cashUSD: cashUSDNative + cashBRL * brlUsd,
-          cashBRL,
-          cashUSDNative,
-          brlUsd,
-        };
-      } else {
-        cashContext.value = null;
-      }
-
-      cashEntries.value = Array.isArray(entries) ? entries : [];
-    } catch (err) {
-      online.value = false;
-      error.value = err instanceof ApiError ? err.message : 'Could not load analytics';
-      console.warn('[analytics] load failed:', err);
-    } finally {
-      loading.value = false;
     }
-  }
 
-  async function selectPeriod(id: PeriodId): Promise<void> {
-    period.value = id;
-    loadingHistory.value = true;
-    try {
-      const points = await request(api.GET('/history', { params: { query: { range: range.value } } }), 'GET', '/history');
-      history.value = Array.isArray(points) ? points : [];
-    } catch (err) {
-      console.warn('[analytics] history refresh failed:', err);
-    } finally {
-      loadingHistory.value = false;
+    function setPeriod(period: AnalyticsPeriod): void {
+      if (PERIODS.includes(period)) analyticsPeriod.value = period;
     }
-  }
 
-  function setCashChartMode(mode: CashChartMode): void {
-    cashChartMode.value = mode;
-  }
+    function setCurrency(currency: ReportCurrency): void {
+      analyticsCurrency.value = currency;
+    }
 
-  return {
-    period,
-    snapshots,
-    history,
-    cashContext,
-    cashEntries,
-    cashChartMode,
-    online,
-    loading,
-    loadingHistory,
-    error,
-    active,
-    range,
-    costVsMarket,
-    assetsUSD,
-    cashUSD,
-    totalUSD,
-    cashPct,
-    deployableCashUSD,
-    deployableCashPct,
-    emergencyCoverage,
-    maxAssetAllocPct,
-    pnlStdPct,
-    load,
-    selectPeriod,
-    setCashChartMode,
-  };
-});
+    /** Saves the target on the server, then reloads the report. Returns an error message, or null on success. */
+    async function saveEmergencyFund(setting: EmergencyFundSetting): Promise<string | null> {
+      try {
+        await request(api.PUT('/settings/emergency-fund', { body: setting }), 'PUT', '/settings/emergency-fund');
+      } catch (err) {
+        return err instanceof ApiError ? err.message : 'Could not save the emergency fund target';
+      }
+      await load();
+      return null;
+    }
+
+    watch([analyticsPeriod, analyticsCurrency], () => void load());
+
+    return {
+      analyticsPeriod,
+      analyticsCurrency,
+      report,
+      loading,
+      error,
+      load,
+      setPeriod,
+      setCurrency,
+      saveEmergencyFund,
+    };
+  },
+  { persist: ['analyticsPeriod', 'analyticsCurrency'] },
+);

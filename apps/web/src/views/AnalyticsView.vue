@@ -1,194 +1,137 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { computed, nextTick, onMounted, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
+import type { ReportCurrency } from '@portfolio-dashboard/shared';
 import PageHeader from '../components/PageHeader.vue';
-import MetricCard from '../components/MetricCard.vue';
-import ChartCanvas from '../components/ChartCanvas.vue';
-import AllocationTable from '../components/AllocationTable.vue';
-import OverallAnalysisCard from '../components/analysis/OverallAnalysisCard.vue';
-import CashDragCard from '../components/analysis/CashDragCard.vue';
-import RiskProfileCard from '../components/analysis/RiskProfileCard.vue';
-import { CASH_CHART_MODE, PERIODS, useAnalyticsStore } from '../stores/analytics';
-import { useAnalyticsCharts } from '../composables/useAnalyticsCharts';
-import { useAnalyticsTooltips } from '../composables/useAnalyticsTooltips';
-import { daysBetween, fmtDate, fmtPct } from '../composables/useMoney';
+import OverviewTab from '../components/analytics/OverviewTab.vue';
+import RiskTab from '../components/analytics/RiskTab.vue';
+import CashTab from '../components/analytics/CashTab.vue';
+import HoldingsTab from '../components/analytics/HoldingsTab.vue';
+import { PERIODS, PERIOD_LABELS, TABS, useAnalyticsStore, type AnalyticsTab } from '../stores/analytics';
 import { useDocumentTitle } from '../composables/useDocumentTitle';
 
 import '../../../../static/css/analytics.css';
 
 const store = useAnalyticsStore();
-const { cashAssets, portfolioConfig, costMarketConfig } = useAnalyticsCharts();
-const { returnTooltip, drawdownTooltip, sharpeTooltip } = useAnalyticsTooltips();
+const route = useRoute();
+const router = useRouter();
 
-useDocumentTitle('Analytics Lab');
+useDocumentTitle('Analytics');
 
-onMounted(async () => {
-  await store.load();
-  await store.selectPeriod(store.period);
+const TAB_LABELS: Record<AnalyticsTab, string> = { overview: 'Overview', risk: 'Risk', cash: 'Cash', holdings: 'Holdings' };
+const CURRENCIES: ReportCurrency[] = ['USD', 'BRL'];
+
+// The tab lives in the query string (not the hash, which the router would treat as a scroll target),
+// so a tab can be bookmarked and survives a reload.
+const tab = computed<AnalyticsTab>(() => {
+  const q = route.query.tab;
+  return typeof q === 'string' && (TABS as readonly string[]).includes(q) ? (q as AnalyticsTab) : 'overview';
 });
+const tabButtons = ref<HTMLButtonElement[]>([]);
 
-const snap = computed(() => store.active);
-const returnPct = computed(() => snap.value?.return_pct ?? null);
-const drawdownPct = computed(() => snap.value?.max_drawdown_pct ?? null);
-const sharpe = computed(() => snap.value?.sharpe_ratio ?? null);
-const lastComputed = computed(() => (snap.value?.computed_at ? new Date(snap.value.computed_at).toLocaleString() : '—'));
+function selectTab(next: AnalyticsTab, focus = false): void {
+  void router.replace({ query: { ...route.query, tab: next === 'overview' ? undefined : next } });
+  if (focus) void nextTick(() => tabButtons.value[TABS.indexOf(next)]?.focus());
+}
 
-const drawdownSub = computed(() => {
-  if (drawdownPct.value == null) return 'No drawdown in period';
-  const start = snap.value?.max_drawdown_start ?? null;
-  const end = snap.value?.max_drawdown_end ?? null;
-  if (!start || !end) return '—';
-  const days = daysBetween(start, end);
-  return `${fmtDate(start)} → ${fmtDate(end)} · ${days} day${days !== 1 ? 's' : ''}`;
-});
+function onTabKey(event: KeyboardEvent): void {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  const edge = { Home: 0, End: TABS.length - 1 }[event.key];
+  if (step == null && edge == null) return;
+  event.preventDefault();
+  const index = edge ?? (TABS.indexOf(tab.value) + (step as number) + TABS.length) % TABS.length;
+  selectTab(TABS[index], true);
+}
 
-const drawdownMarker = computed(() => (drawdownPct.value != null ? `Max DD −${drawdownPct.value.toFixed(1)}%` : ''));
+function gotoTab(next: AnalyticsTab): void {
+  selectTab(next);
+  window.scrollTo({ top: 0 });
+}
 
-const sharpeColor = computed(() =>
-  sharpe.value == null
-    ? undefined
-    : sharpe.value >= 1
-      ? 'var(--accent-success)'
-      : sharpe.value >= 0.5
-        ? 'var(--accent-warning)'
-        : 'var(--accent-danger)',
+// From the report, so the label never runs ahead of the numbers while a new period loads.
+const periodLabel = computed(() => PERIOD_LABELS[store.report?.period ?? store.analyticsPeriod]);
+const asOf = computed(() =>
+  store.report ? new Date(store.report.asOf).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }) : null,
 );
 
-const muted = { color: 'var(--text-muted)' } as Record<string, string>;
+onMounted(() => void store.load());
 </script>
 
 <template>
   <div class="analytics-page">
-    <PageHeader title="Analytics Lab" subtitle="Performance metrics & portfolio analytics" />
+    <PageHeader title="Analytics" :subtitle="asOf ? `Updated ${asOf} · from daily closes` : 'Performance, risk and cash'" />
 
-    <div class="status-bar">
-      <div class="status-dot" :class="store.online ? 'online' : 'offline'"></div>
-      <span class="last-computed"
-        >Last computed: <strong>{{ lastComputed }}</strong></span
-      >
-      <span class="spacer"></span>
-      <span style="color: var(--text-muted); font-size: 13px">Updates every 24 h</span>
+    <div class="an-tabbar">
+      <div class="an-tabs" role="tablist" aria-label="Analytics sections" @keydown="onTabKey">
+        <button
+          v-for="t in TABS"
+          :id="`an-tab-${t}`"
+          :key="t"
+          ref="tabButtons"
+          type="button"
+          role="tab"
+          :aria-selected="tab === t"
+          :aria-controls="`an-panel-${t}`"
+          :tabindex="tab === t ? 0 : -1"
+          @click="selectTab(t)"
+        >
+          {{ TAB_LABELS[t] }}
+        </button>
+      </div>
+      <div class="an-controls">
+        <div class="an-seg" role="group" aria-label="Period">
+          <button
+            v-for="p in PERIODS"
+            :key="p"
+            type="button"
+            :class="{ active: store.analyticsPeriod === p }"
+            :aria-pressed="store.analyticsPeriod === p"
+            @click="store.setPeriod(p)"
+          >
+            {{ p }}
+          </button>
+        </div>
+        <div class="an-seg" role="group" aria-label="Currency">
+          <button
+            v-for="c in CURRENCIES"
+            :key="c"
+            type="button"
+            :class="{ active: store.analyticsCurrency === c }"
+            :aria-pressed="store.analyticsCurrency === c"
+            @click="store.setCurrency(c)"
+          >
+            {{ c === 'USD' ? 'US$' : 'R$' }}
+          </button>
+        </div>
+      </div>
     </div>
 
-    <div class="period-tabs">
-      <button
-        v-for="p in PERIODS"
-        :key="p.id"
-        class="period-tab"
-        :class="{ active: store.period === p.id }"
-        @click="store.selectPeriod(p.id)"
-      >
-        {{ p.id }}
-      </button>
-    </div>
+    <p v-if="store.error" class="an-error" role="alert">{{ store.error }}</p>
+    <p v-else-if="!store.report" class="an-empty an-loading">Loading analytics…</p>
 
-    <div class="metrics-grid">
-      <MetricCard
-        icon="📈"
-        label="Return"
-        :value="fmtPct(returnPct)"
-        :value-class="returnPct == null ? '' : returnPct >= 0 ? 'positive' : 'negative'"
-        :sub="returnPct == null ? 'Not enough history' : `${returnPct >= 0 ? '↑' : '↓'} P/L return over period`"
-        :sub-class="returnPct == null ? '' : returnPct >= 0 ? 'positive' : 'negative'"
-        :tooltip="returnTooltip(snap)"
+    <div
+      v-if="store.report"
+      :id="`an-panel-${tab}`"
+      role="tabpanel"
+      :aria-labelledby="`an-tab-${tab}`"
+      class="an-panel"
+      :class="{ 'is-loading': store.loading }"
+    >
+      <OverviewTab
+        v-if="tab === 'overview'"
+        :report="store.report"
+        :currency="store.report.currency"
+        :period-label="periodLabel"
+        @goto="gotoTab"
       />
-
-      <MetricCard
-        icon="📉"
-        label="Max Drawdown"
-        variant="danger"
-        :value="drawdownPct == null ? '—' : `−${drawdownPct.toFixed(1)}%`"
-        :value-style="muted"
-        :sub="drawdownSub"
-        :sub-style="muted"
-        :tooltip="drawdownTooltip(snap)"
+      <RiskTab v-else-if="tab === 'risk'" :report="store.report" :currency="store.report.currency" />
+      <CashTab
+        v-else-if="tab === 'cash'"
+        :report="store.report"
+        :currency="store.report.currency"
+        :save-emergency-fund="store.saveEmergencyFund"
       />
-
-      <MetricCard
-        icon="⚖️"
-        label="Sharpe Ratio"
-        variant="neutral-accent"
-        :value="sharpe == null ? 'N/A' : sharpe.toFixed(2)"
-        :value-is-badge="sharpe == null"
-        :value-style="sharpeColor ? { color: sharpeColor } : undefined"
-        :sub="sharpe == null ? '< 30 data points — not enough history' : 'Risk-free: 4.5% / yr · ≥30 pts'"
-        :sub-style="muted"
-        :tooltip="sharpeTooltip(snap)"
-      />
-    </div>
-
-    <OverallAnalysisCard :snap="snap" />
-
-    <CashDragCard />
-
-    <div class="charts-grid" style="margin-bottom: 16px">
-      <div class="chart-card">
-        <div class="chart-card-header">
-          <div class="chart-card-title">
-            <div class="chart-card-icon">🏦</div>
-            Cash vs Assets Over Time
-          </div>
-          <div class="cash-assets-controls">
-            <div class="currency-toggle" role="group" aria-label="Cash chart currency">
-              <button
-                type="button"
-                class="currency-toggle-btn"
-                :class="{ active: store.cashChartMode === CASH_CHART_MODE.ASSETS_CASH }"
-                @click="store.setCashChartMode(CASH_CHART_MODE.ASSETS_CASH)"
-              >
-                Assets vs Cash
-              </button>
-              <button
-                type="button"
-                class="currency-toggle-btn"
-                :class="{ active: store.cashChartMode === CASH_CHART_MODE.CASH_CURRENCIES }"
-                @click="store.setCashChartMode(CASH_CHART_MODE.CASH_CURRENCIES)"
-              >
-                BRL vs USD
-              </button>
-            </div>
-            <span class="cash-assets-meta">{{ cashAssets ? cashAssets.meta : 'period history · assets vs cash (USD)' }}</span>
-          </div>
-        </div>
-        <ChartCanvas :config="cashAssets?.config ?? null" empty-message="No history data for this period" />
-      </div>
-
-      <RiskProfileCard />
-    </div>
-
-    <div class="charts-grid">
-      <div class="chart-card">
-        <div class="chart-card-header">
-          <div class="chart-card-title">
-            <div class="chart-card-icon">📈</div>
-            Portfolio Value
-          </div>
-          <span class="drawdown-marker">{{ drawdownMarker }}</span>
-        </div>
-        <ChartCanvas :config="portfolioConfig" empty-message="No history data for this period" />
-      </div>
-
-      <div class="chart-card">
-        <div class="chart-card-header">
-          <div class="chart-card-title">
-            <div class="chart-card-icon">💹</div>
-            Cost Basis vs Market Value
-          </div>
-          <span style="font-size: 13px; color: var(--text-muted)">at period end</span>
-        </div>
-        <ChartCanvas :config="costMarketConfig" empty-message="No position data available" />
-      </div>
-    </div>
-
-    <div class="chart-card" style="margin-bottom: 16px">
-      <div class="chart-card-header">
-        <div class="chart-card-title">
-          <div class="chart-card-icon">🥧</div>
-          Allocation &amp; P/L at Period End
-        </div>
-        <span style="font-size: 13px; color: var(--text-muted)"> Replayed from trades · prices at snapshot time </span>
-      </div>
-
-      <AllocationTable />
+      <HoldingsTab v-else :report="store.report" :currency="store.report.currency" :period-label="periodLabel" />
     </div>
   </div>
 </template>
