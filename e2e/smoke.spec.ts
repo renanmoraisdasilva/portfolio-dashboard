@@ -1,20 +1,18 @@
-import { expect, test, type Page } from '@playwright/test';
-
-async function currentValue(page: Page): Promise<string> {
-  return (await page.locator('.metric-card').first().locator('.metric-value').innerText()).split('\n')[0].trim();
-}
+import { expect, test } from '@playwright/test';
 
 test('the dashboard shows a formatted total, not a zero', async ({ page }) => {
   await page.goto('/');
   await expect(page.locator('.metric-card').first()).toBeVisible();
-  expect(await currentValue(page)).toMatch(/^\$[\d,]*\.\d{2}$/);
+  // Whole dollars, as the cards show them; a leading non-zero digit rules out $0. The card reads "—"
+  // until the valuation arrives, so this waits for the figure instead of reading it once.
+  await expect(page.locator('.metric-card').first().locator('.metric-value')).toHaveText(/^\$[1-9][\d,]*$/);
 });
 
 test('the settings gear opens a dialog over the page, not below it', async ({ page }) => {
   await page.goto('/analytics');
   await page.getByRole('button', { name: 'Settings & Tools' }).click();
 
-  const overlay = page.locator('.modal').first();
+  const overlay = page.locator('.ui-dialog-backdrop').first();
   await expect(overlay).toBeVisible();
   await expect(overlay).toHaveCSS('position', 'fixed');
 
@@ -23,12 +21,12 @@ test('the settings gear opens a dialog over the page, not below it', async ({ pa
   expect(overlayBox).not.toBeNull();
   expect(overlayBox!.height).toBeGreaterThanOrEqual(viewport!.height - 1);
 
-  const dialogBox = await page.locator('.modal-content').first().boundingBox();
+  const dialogBox = await page.locator('.ui-dialog').first().boundingBox();
   expect(dialogBox).not.toBeNull();
   const centreOffset = Math.abs(dialogBox!.x + dialogBox!.width / 2 - viewport!.width / 2);
   expect(centreOffset).toBeLessThan(4);
 
-  await page.locator('.modal-close').click();
+  await page.getByRole('button', { name: 'Done' }).click();
   await expect(overlay).toHaveCount(0);
 });
 
@@ -41,13 +39,14 @@ test.describe('portfolio dashboard', () => {
     await page.goto('/');
     await expect(page.locator('.metric-card').first()).toBeVisible();
 
+    // Current value, net deposits, market P/L, currency effect (FU-1).
     const cards = page.locator('.metrics-grid .metric-card');
-    await expect(cards).toHaveCount(5);
-    for (let i = 0; i < 5; i++) {
+    await expect(cards).toHaveCount(4);
+    for (let i = 0; i < 4; i++) {
       await expect(cards.nth(i).locator('.metric-value')).not.toBeEmpty();
     }
 
-    await expect(page.locator('.card', { hasText: 'Trade History' }).locator('tbody tr')).toHaveCount(14);
+    await expect(page.locator('.trade-table tbody tr')).toHaveCount(14);
 
     const cash = await page.locator('.balance-value').allInnerTexts();
     expect(cash.length).toBeGreaterThanOrEqual(2);
@@ -61,25 +60,26 @@ test.describe('portfolio dashboard', () => {
     await page.goto('/');
     await expect(page.locator('.metric-card').first()).toBeVisible();
 
-    const tradeRows = page.locator('.card', { hasText: 'Trade History' }).locator('tbody tr');
+    const tradeRows = page.locator('.trade-table tbody tr');
     await expect(tradeRows).toHaveCount(14);
 
     await page.locator('.trade-grid select').selectOption('BTC');
     await page.locator('.trade-grid input[placeholder="0.0000"]').fill('0.01');
-    await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('1000');
+    await page.locator('.trade-grid').getByLabel('Price', { exact: true }).fill('1000');
     await page.getByRole('button', { name: 'Add Trade' }).click();
 
     await expect(tradeRows).toHaveCount(15);
     await expect(page.locator('.toast', { hasText: 'Trade recorded' })).toHaveClass(/success/);
-    await expect(tradeRows.last()).toContainText('BTC');
-    await expect(tradeRows.last()).toContainText('0.01');
+    // Newest first.
+    await expect(tradeRows.first()).toContainText('BTC');
+    await expect(tradeRows.first()).toContainText('0.01');
 
-    await expect(page.locator('.card', { hasText: 'Current Positions' }).locator('tbody tr', { hasText: 'BTC' })).toBeVisible();
+    await expect(page.locator('.pos-table tbody tr', { hasText: 'BTC' })).toBeVisible();
 
     await expect(page.locator('.balance-value').filter({ hasText: '$12,490.00' })).toBeVisible();
 
     // Straight away, not on the next 60-second refresh.
-    const btcRow = page.locator('.card', { hasText: 'Current Positions' }).locator('tbody tr', { hasText: 'BTC' }).first();
+    const btcRow = page.locator('.pos-table tbody tr', { hasText: 'BTC' }).first();
     await expect(btcRow).toContainText('0.0762');
   });
 
@@ -94,8 +94,14 @@ test.describe('portfolio dashboard', () => {
     await expect(page.locator('.alloc-row').first()).toBeVisible();
 
     await page.goto('/analytics');
-    await expect(page.locator('.metric-card').first()).toBeVisible();
-    await expect(page.locator('.metrics-grid .metric-card')).toHaveCount(3);
+    await expect(page.getByRole('tab')).toHaveCount(4);
+    await expect(page.locator('.an-hero')).toBeVisible();
+    for (const tab of ['Risk', 'Cash', 'Holdings']) {
+      await page.getByRole('tab', { name: tab }).click();
+      await expect(page.getByRole('tab', { name: tab })).toHaveAttribute('aria-selected', 'true');
+      await expect(page.getByRole('tabpanel')).toBeVisible();
+    }
+    await expect(page).toHaveURL(/\?tab=holdings$/);
 
     expect(errors, `console errors: ${errors.join(' | ')}`).toEqual([]);
   });
@@ -130,7 +136,7 @@ test('the settings modal offers exactly three tools', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('button', { name: 'Settings & Tools' }).click();
 
-  await expect(page.locator('.settings-content .tool-row')).toHaveCount(3);
+  await expect(page.locator('.ui-dialog .ui-tool')).toHaveCount(3);
 });
 
 test('the retired GET /api/state aggregation is really gone', async ({ request }) => {
@@ -197,7 +203,7 @@ test('a price typed while the page is still loading is the price that gets recor
   });
 
   await page.goto('/', { waitUntil: 'commit' });
-  const price = page.locator('.trade-grid .stepper input[placeholder="0.00"]');
+  const price = page.locator('.trade-grid').getByLabel('Price', { exact: true });
   await price.waitFor();
   await page.locator('.trade-grid input[placeholder="0.0000"]').fill('0.01');
   await price.fill('1000');
@@ -230,7 +236,7 @@ test.describe('the trade date, in a browser behind UTC', () => {
 
     await date.fill('2026-01-15');
     await page.locator('.trade-grid input[placeholder="0.0000"]').fill('0.01');
-    await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('1000');
+    await page.locator('.trade-grid').getByLabel('Price', { exact: true }).fill('1000');
     const [post] = await Promise.all([
       page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
       page.getByRole('button', { name: 'Add Trade' }).click(),
@@ -255,10 +261,10 @@ test('the form refuses selling more than is held, and keeps what was typed', asy
   await page.goto('/');
   await expect(page.locator('.trade-grid input[type="date"]')).not.toHaveValue('');
 
-  await page.locator('button.chip', { hasText: 'Sell' }).first().click();
+  await page.locator('.trade-grid .ui-seg button', { hasText: 'Sell' }).click();
   const qty = page.locator('.trade-grid input[placeholder="0.0000"]');
   await qty.fill('1000');
-  await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('60000');
+  await page.locator('.trade-grid').getByLabel('Price', { exact: true }).fill('60000');
   const [post] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
     page.getByRole('button', { name: 'Add Trade' }).click(),
@@ -293,7 +299,8 @@ test('a buy is refused when the cash was not there on its date, until it is reco
 test('the cash source follows the asset, so a BRL trade goes through without touching it', async ({ page, request }) => {
   await page.goto('/');
   await expect(page.locator('.trade-grid input[type="date"]')).not.toHaveValue('');
-  const chip = (name: string) => page.locator('.trade-right').getByRole('button', { name, exact: true });
+  const chip = (name: string) =>
+    page.locator('.trade-grid').getByRole('button', { name: name === 'USD' ? 'US$ cash' : 'R$ cash', exact: true });
   const asset = page.locator('.trade-grid select');
 
   await asset.selectOption('BTC');
@@ -309,7 +316,7 @@ test('the cash source follows the asset, so a BRL trade goes through without tou
   await expect(chip('USD')).toBeDisabled();
 
   await page.locator('.trade-grid input[placeholder="0.0000"]').fill('1');
-  await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('160');
+  await page.locator('.trade-grid').getByLabel('Price', { exact: true }).fill('160');
   const [post] = await Promise.all([
     page.waitForResponse((r) => r.url().endsWith('/api/trades') && r.request().method() === 'POST'),
     page.getByRole('button', { name: 'Add Trade' }).click(),
@@ -361,7 +368,7 @@ test('deleting cannot leave a sale without its buy, or spending without its cash
   expect(withdrawal.status()).toBe(409);
 
   await page.goto('/');
-  const row = page.locator('.card', { hasText: 'Trade History' }).locator('tbody tr', { hasText: 'ETH' }).first();
+  const row = page.locator('.trade-table tbody tr', { hasText: 'ETH' }).first();
   await expect(row).toBeVisible();
 
   expect((await request.delete(`/api/trades/${trade.id}`)).status()).toBe(204);
@@ -379,10 +386,10 @@ test('with no quotes, a held asset is estimated from its last trade, never shown
   expect(valuation.rateSource).toBe('snapshot');
 
   await page.goto('/');
-  const rows = page.locator('.card', { hasText: 'Current Positions' }).locator('tbody tr', { hasText: 'ETH' }).first();
+  const rows = page.locator('.pos-table tbody tr', { hasText: 'ETH' }).first();
   await expect(rows).toContainText('≈');
   await expect(rows).not.toContainText('$0.00');
-  await expect(page.locator('.banner-warning')).toContainText('No current price');
+  await expect(page.locator('.price-notice', { hasText: 'No current price' })).toBeVisible();
 });
 
 test('selling for $0 asks first, then closes the position with no cash and a realized loss', async ({ page, request }) => {
@@ -391,10 +398,10 @@ test('selling for $0 asks first, then closes the position with no cash and a rea
 
   await page.goto('/');
   await expect(page.locator('.trade-grid input[type="date"]')).not.toHaveValue('');
-  await page.locator('button.chip', { hasText: 'Sell' }).first().click();
+  await page.locator('.trade-grid .ui-seg button', { hasText: 'Sell' }).click();
   await page.locator('.trade-grid select').selectOption('SOL');
   await page.locator('.trade-grid input[placeholder="0.0000"]').fill(String(before.positions.SOL));
-  await page.locator('.trade-grid .stepper input[placeholder="0.00"]').fill('0');
+  await page.locator('.trade-grid').getByLabel('Price', { exact: true }).fill('0');
   await page.getByRole('button', { name: 'Add Trade' }).click();
 
   const dialog = page.getByRole('dialog');

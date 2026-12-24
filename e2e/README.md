@@ -22,7 +22,7 @@ First run only: `npx playwright install chromium`.
 | `the settings gear opens a dialog over the page` | the gear's dialog is a `position: fixed` overlay covering the viewport and horizontally centred, not a block below the fold  |
 | `the dashboard loads the seeded portfolio`       | five populated cards, the seeded 14-row ledger, the fixture's R$ 95.000,00 / $ 12.500,00 balances, and **no console errors** |
 | `adding a trade…`                                | buying 0.01 BTC at $1,000 grows the ledger to 15 rows, creates the position, and takes exactly $10 off the USD balance       |
-| `the simulation and analytics pages render`      | both pages render their metrics and the allocation legend, with no console error                                             |
+| `the simulation and analytics pages render`      | the simulator renders its metrics and allocation legend; analytics renders all four tabs; no console error                   |
 | `no endpoint executes arbitrary SQL`             | `/api/sql/*` is **404**, not 403 — no route takes a statement string and runs it                                             |
 | `every header link resolves`                     | every `.app-nav` href answers 200, so no nav entry falls through to the SPA fallback                                         |
 | `the settings modal offers exactly three tools`  | three `.tool-row`s: Export, Import, Test Notify                                                                              |
