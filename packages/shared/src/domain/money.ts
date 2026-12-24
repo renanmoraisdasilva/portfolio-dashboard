@@ -5,6 +5,10 @@ export type Currency = 'BRL' | 'USD';
 export interface SymbolMeta {
   readonly type?: string;
   readonly denominatedInBRL?: boolean;
+  /** Display name, e.g. "Bitcoin". */
+  readonly name?: string;
+  /** Asset class as configured (`crypto`, `us_equity`, ...); see `assetClassOf`. */
+  readonly assetClass?: string;
 }
 
 export type SymbolMap = Record<string, SymbolMeta | undefined>;

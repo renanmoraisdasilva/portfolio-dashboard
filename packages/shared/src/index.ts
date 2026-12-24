@@ -1,5 +1,6 @@
-export * from './domain/analyticsInsights';
 export * from './domain/money';
+export * from './domain/moneySummary';
+export * from './domain/performance';
 export * from './domain/portfolio';
 export * from './domain/projection';
 export * from './domain/tradeForm';
