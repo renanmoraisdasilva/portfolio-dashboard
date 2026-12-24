@@ -377,8 +377,9 @@ describe('saving a portfolio snapshot', () => {
 
     await computeAndInsertHistoryPoint();
 
-    // 1 SPY left at 590; invested 500, less the 100 realized, is 400.
-    expect(snapshots()[0]).toMatchObject({ v: 590, i: 400, p: 90 });
+    // 1 SPY left at 590. No cash entries, so the buy was funded from outside ($1,000 in) and the
+    // sale's $600 left the portfolio: net deposits $400. P/L is the total (FU-1): 90 open + 100 realized.
+    expect(snapshots()[0]).toMatchObject({ v: 590, i: 400, p: 190 });
   });
 
   test('interest counts as realized', async () => {

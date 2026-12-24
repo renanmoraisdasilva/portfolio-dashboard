@@ -1,7 +1,7 @@
 import { LRUCache } from 'lru-cache';
 import { cacheHitsTotal, cacheMissesTotal, cacheCoalescedTotal } from '../metrics';
 
-const cache = new LRUCache<string, object>({ max: 10 });
+const cache = new LRUCache<string, object>({ max: 40 });
 const inFlight = new Map<string, Promise<unknown>>();
 
 let generation = 0;

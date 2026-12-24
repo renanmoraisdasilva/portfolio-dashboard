@@ -6,6 +6,14 @@ export interface SymbolConfig {
   historicalFallbacks?: string[];
   type: 'crypto' | 'stock' | 'currency' | 'bond';
   denominatedInBRL?: boolean; // true when price/value is natively in BRL (BOVA11, IVVB11)
+  /** What the asset is, for the analytics exposure breakdown and stress tests. */
+  assetClass?: 'crypto' | 'us_equity' | 'br_equity' | 'gold' | 'bond' | 'other';
+  /**
+   * The currency the asset's value really depends on, when it differs from its listing:
+   * IVVB11 trades in reais but tracks the S&P 500, so a weaker real raises it.
+   * Defaults to BRL for `denominatedInBRL` assets and USD otherwise.
+   */
+  exposureCurrency?: 'USD' | 'BRL';
 }
 
 export const SYMBOLS: Record<string, SymbolConfig> = {
@@ -16,6 +24,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     yahooTicker: 'BTC-USD',
     historicalFallbacks: ['BTC-USD', 'BTCUSD', 'BTC'],
     type: 'crypto',
+    assetClass: 'crypto',
   },
   ETH: {
     id: 'ETH',
@@ -24,6 +33,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     yahooTicker: 'ETH-USD',
     historicalFallbacks: ['ETH-USD', 'ETHUSD', 'ETH'],
     type: 'crypto',
+    assetClass: 'crypto',
   },
   SOL: {
     id: 'SOL',
@@ -32,6 +42,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     yahooTicker: 'SOL-USD',
     historicalFallbacks: ['SOL-USD', 'SOLUSD', 'SOL'],
     type: 'crypto',
+    assetClass: 'crypto',
   },
   SPY: {
     id: 'SPY',
@@ -39,6 +50,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     yahooTicker: 'SPY',
     historicalFallbacks: ['SPY', 'SPY.SA', 'SPY11.SA'],
     type: 'stock',
+    assetClass: 'us_equity',
   },
   GLD: {
     id: 'GLD',
@@ -46,6 +58,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     yahooTicker: 'GLD',
     historicalFallbacks: ['GLD', 'GLD.SA', 'GLD11.SA'],
     type: 'stock',
+    assetClass: 'gold',
   },
   IBIT: {
     id: 'IBIT',
@@ -53,6 +66,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     yahooTicker: 'IBIT',
     historicalFallbacks: ['IBIT', 'IBIT.SA', 'IBIT11.SA'],
     type: 'stock',
+    assetClass: 'crypto',
   },
   IAU: {
     id: 'IAU',
@@ -60,6 +74,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     yahooTicker: 'IAU',
     historicalFallbacks: ['IAU', 'IAU.SA', 'IAU11.SA'],
     type: 'stock',
+    assetClass: 'gold',
   },
   BRLUSD: {
     id: 'BRLUSD',
@@ -75,6 +90,7 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     historicalFallbacks: ['BOVA11.SA', 'BOVA11'],
     type: 'stock',
     denominatedInBRL: true,
+    assetClass: 'br_equity',
   },
   IVVB11: {
     id: 'IVVB11',
@@ -83,6 +99,8 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     historicalFallbacks: ['IVVB11.SA', 'IVVB11'],
     type: 'stock',
     denominatedInBRL: true,
+    assetClass: 'us_equity',
+    exposureCurrency: 'USD',
   },
 };
 

@@ -1,16 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { refreshAllPeriods } from '../services/analyticsService';
+import { refreshBenchmarkRates } from '../services/benchmarkRates';
 import { computeAndInsertHistoryPoint } from '../services/historyManager';
 import { refreshPrices } from '../services/priceFetcher';
 import { startWorkerJobs, stopWorkerJobs } from './index';
 import { schedule } from './scheduler';
 
 vi.mock('../services/priceFetcher', () => ({ refreshPrices: vi.fn() }));
-vi.mock('../services/analyticsService', () => ({ refreshAllPeriods: vi.fn() }));
+vi.mock('../services/benchmarkRates', () => ({ refreshBenchmarkRates: vi.fn() }));
+vi.mock('../services/fxRates', () => ({ backfillFxRates: vi.fn(async () => ({ trades: 0, cash: 0, interest: 0 })) }));
 vi.mock('../services/historyManager', () => ({ computeAndInsertHistoryPoint: vi.fn() }));
 
 const prices = refreshPrices as unknown as ReturnType<typeof vi.fn>;
-const analytics = refreshAllPeriods as unknown as ReturnType<typeof vi.fn>;
+const benchmarks = refreshBenchmarkRates as unknown as ReturnType<typeof vi.fn>;
 const history = computeAndInsertHistoryPoint as unknown as ReturnType<typeof vi.fn>;
 
 const MINUTE = 60 * 1000;
@@ -18,7 +19,7 @@ const MINUTE = 60 * 1000;
 beforeEach(() => {
   vi.useFakeTimers();
   prices.mockReset().mockResolvedValue(undefined);
-  analytics.mockReset().mockResolvedValue(undefined);
+  benchmarks.mockReset().mockResolvedValue([]);
   history.mockReset().mockResolvedValue({ ts: 1 });
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -35,17 +36,17 @@ describe('starting the worker', () => {
   test('runs each job once straight away, prices first so the others have them', async () => {
     const order: string[] = [];
     prices.mockImplementation(() => Promise.resolve(order.push('prices')));
-    analytics.mockImplementation(() => Promise.resolve(order.push('analytics')));
+    benchmarks.mockImplementation(() => Promise.resolve(void order.push('benchmarks')).then(() => []));
     history.mockImplementation(() => Promise.resolve(order.push('history')));
 
     await startWorkerJobs();
 
-    expect(order).toEqual(['prices', 'analytics', 'history']);
+    expect(order).toEqual(['prices', 'benchmarks', 'history']);
   });
 
   test.each([
     ['prices', prices],
-    ['analytics', analytics],
+    ['benchmark rates', benchmarks],
     ['a snapshot', history],
   ])('%s failing at startup does not stop the worker, and the schedules still start', async (_label, job) => {
     job.mockRejectedValueOnce(new Error('boom'));
@@ -60,7 +61,7 @@ describe('while the worker runs', () => {
   beforeEach(async () => {
     await startWorkerJobs();
     prices.mockClear();
-    analytics.mockClear();
+    benchmarks.mockClear();
     history.mockClear();
   });
 
@@ -78,15 +79,22 @@ describe('while the worker runs', () => {
     expect(history).toHaveBeenCalledTimes(1);
   });
 
-  test('refreshes analytics every day', async () => {
-    await vi.advanceTimersByTimeAsync(24 * 60 * MINUTE);
-    expect(analytics).toHaveBeenCalledTimes(1);
+  test('refreshes benchmark rates every 12 hours', async () => {
+    await vi.advanceTimersByTimeAsync(12 * 60 * MINUTE);
+    expect(benchmarks).toHaveBeenCalledTimes(1);
+  });
+
+  test('a source that fails is reported, not thrown', async () => {
+    benchmarks.mockResolvedValueOnce([{ series: 'CDI', stored: 0, error: 'HTTP 503' }]);
+    await vi.advanceTimersByTimeAsync(12 * 60 * MINUTE);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('CDI refresh failed: HTTP 503'));
+    expect(console.error).not.toHaveBeenCalled();
   });
 
   test.each([
     ['prices', prices, 8 * MINUTE],
     ['a snapshot', history, 30 * MINUTE],
-    ['analytics', analytics, 24 * 60 * MINUTE],
+    ['benchmark rates', benchmarks, 12 * 60 * MINUTE],
   ])('%s failing on schedule is logged, and tried again next time', async (_label, job, interval) => {
     job.mockRejectedValueOnce(new Error('boom'));
     await vi.advanceTimersByTimeAsync(interval);
