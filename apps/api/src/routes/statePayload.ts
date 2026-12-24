@@ -1,3 +1,6 @@
+import { SETTING_PARSERS } from '../services/settingParsers';
+import { FX_SOURCE_NAMES } from '../services/fxSources';
+
 export interface RowProblem {
   table: string;
   index: number | null;
@@ -22,6 +25,7 @@ const ARRAY_KEYS = [
   'assetChartCache',
   'analyticsSnapshots',
   'cashEntries',
+  'settings',
 ] as const;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -50,6 +54,14 @@ const OPTIONAL = true;
 
 const isNullableNumber = (v: unknown): boolean => v === undefined || v === null || isNumber(v);
 
+/** A record's rate is optional (older backups have none; they are dated after the restore). */
+function checkFx(problems: RowProblem[], table: string, index: number, row: Record<string, unknown>): void {
+  check(problems, table, index, 'fx_rate', row.fx_rate, (v) => isNumber(v) && v > 0, 'a positive number', OPTIONAL);
+  if (row.fx_source !== undefined && row.fx_source !== null && !FX_SOURCE_NAMES.includes(row.fx_source as never)) {
+    problems.push({ table, index, reason: `\`fx_source\` must be one of ${FX_SOURCE_NAMES.join(', ')}` });
+  }
+}
+
 function checkRows(payload: Record<string, unknown>, key: string, problems: RowProblem[]): void {
   const rows = payload[key];
   if (rows === undefined) return;
@@ -72,6 +84,7 @@ function checkRows(payload: Record<string, unknown>, key: string, problems: RowP
         check(problems, key, index, 'qty', row.qty, isNumber, 'a finite number');
         check(problems, key, index, 'time', row.time, isNonEmptyString, 'a non-empty string');
         check(problems, key, index, 'price', row.price, isNullableNumber, 'a finite number or null', OPTIONAL);
+        checkFx(problems, key, index, row);
         break;
       }
 
@@ -89,6 +102,8 @@ function checkRows(payload: Record<string, unknown>, key: string, problems: RowP
       case 'interestDollarsMonths': {
         check(problems, key, index, 'month', row.month, isNonEmptyString, 'a non-empty string');
         check(problems, key, index, 'amount', row.amount, isNumber, 'a finite number');
+        check(problems, key, index, 'created_at', row.created_at, (v) => isNumber(v) && v > 0, 'a positive timestamp', OPTIONAL);
+        checkFx(problems, key, index, row);
         break;
       }
 
@@ -148,6 +163,28 @@ function checkRows(payload: Record<string, unknown>, key: string, problems: RowP
         break;
       }
 
+      case 'settings': {
+        const parse = typeof row.key === 'string' ? SETTING_PARSERS[row.key] : undefined;
+        if (!parse) {
+          problems.push({ table: key, index, reason: `\`key\` must be one of ${Object.keys(SETTING_PARSERS).join(', ')}` });
+          break;
+        }
+        if (typeof row.value !== 'string') {
+          problems.push({ table: key, index, reason: '`value` must be a JSON string' });
+          break;
+        }
+        let decoded: unknown;
+        try {
+          decoded = JSON.parse(row.value);
+        } catch {
+          problems.push({ table: key, index, reason: '`value` is not valid JSON' });
+          break;
+        }
+        const parsed = parse(decoded);
+        if (!parsed.ok) problems.push({ table: key, index, reason: `\`value\` ${parsed.error}` });
+        break;
+      }
+
       case 'cashEntries': {
         check(problems, key, index, 'id', row.id, isNonEmptyString, 'a non-empty string');
         check(problems, key, index, 'amount', row.amount, isNumber, 'a finite number');
@@ -155,6 +192,7 @@ function checkRows(payload: Record<string, unknown>, key: string, problems: RowP
           problems.push({ table: key, index, reason: '`currency` must be "BRL" or "USD"' });
         }
         check(problems, key, index, 'ts', row.ts, isNumber, 'a finite number');
+        checkFx(problems, key, index, row);
         break;
       }
     }
@@ -198,6 +236,7 @@ export function validateImportPayload(payload: unknown): ImportValidation {
   checkUnique(payload, 'interestReaisMonths', 'month', found);
   checkUnique(payload, 'interestDollarsMonths', 'month', found);
   checkUnique(payload, 'analyticsSnapshots', 'period', found);
+  checkUnique(payload, 'settings', 'key', found);
 
   return { problems: found.slice(0, MAX_REPORTED), omitted: Math.max(0, found.length - MAX_REPORTED) };
 }

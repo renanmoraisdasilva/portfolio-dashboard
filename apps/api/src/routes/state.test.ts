@@ -2,6 +2,7 @@ import express from 'express';
 import { all, get, runSync, transaction } from '../db';
 import { stateRouter } from './state';
 
+vi.mock('../services/fxRates', () => ({ backfillFxRates: vi.fn(async () => ({ trades: 0, cash: 0, interest: 0 })) }));
 vi.mock('../db', () => ({
   all: vi.fn(),
   get: vi.fn(),
@@ -254,8 +255,24 @@ describe('POST /api/state/import — interest', () => {
     expect(deletedFrom.filter((d) => d.startsWith('interest'))).toEqual([]);
   });
 
-  test('every restored month shares one created_at', async () => {
+  test('a month without a recorded time is dated at its own month end, not at the restore (bug 22)', async () => {
     await restore({ interestReaisMonths: [month('2026-01'), month('2026-02'), month('2026-03')] });
+
+    expect(interest.map((r) => r.created_at)).toEqual([
+      Date.UTC(2026, 0, 31, 23, 59, 59, 999),
+      Date.UTC(2026, 1, 28, 23, 59, 59, 999),
+      Date.UTC(2026, 2, 31, 23, 59, 59, 999),
+    ]);
+  });
+
+  test('a recorded time is restored as it was', async () => {
+    await restore({ interestReaisMonths: [{ ...month('2026-01'), created_at: 1767300000000 }] });
+
+    expect(interest[0].created_at).toBe(1767300000000);
+  });
+
+  test('months not yet ended share one "now", read once per restore rather than drifting per row', async () => {
+    await restore({ interestReaisMonths: [month('2999-01'), month('2999-02'), month('2999-03')] });
 
     expect(new Set(interest.map((r) => r.created_at)).size).toBe(1);
   });

@@ -5,6 +5,7 @@ import cors from 'cors';
 import swaggerUi from 'swagger-ui-express';
 import { load as loadYaml } from 'js-yaml';
 import { stateRouter } from './routes/state';
+import { settingsRouter } from './routes/settings';
 import { healthRouter } from './routes/health';
 import { tradesRouter } from './routes/trades';
 import { historyRouter } from './routes/history';
@@ -61,6 +62,7 @@ export function mountWebRoutes(app: Express): void {
   app.use('/api/config', configRouter);
   app.use('/api/scenarios', scenariosRouter);
   app.use('/api/analytics', analyticsRouter);
+  app.use('/api/settings', settingsRouter);
   app.use('/api/portfolio', portfolioRouter);
   const openapiFile = path.resolve(__dirname, '..', 'openapi.yaml');
   try {

@@ -181,6 +181,45 @@ describe('validateImportPayload — uniqueness the database would turn into data
     expect(problems[0].index).toBe(1);
   });
 
+  test.each([['yesterday'], [-5], [0]])('an interest month with created_at %j is flagged', (createdAt) => {
+    const { problems } = validateImportPayload({ interestReaisMonths: [{ month: '2026-01', amount: 1, created_at: createdAt }] });
+    expect(problems).toContainEqual({
+      table: 'interestReaisMonths',
+      index: 0,
+      reason: '`created_at` must be a positive timestamp',
+    });
+  });
+
+  test('an interest month without created_at is accepted, as older backups have none', () => {
+    expect(validateImportPayload({ interestReaisMonths: [{ month: '2026-01', amount: 1 }] }).problems).toEqual([]);
+  });
+
+  describe('settings', () => {
+    const row = (value: unknown, key = 'emergencyFund') => ({ key, value: JSON.stringify(value), updated_at: 1 });
+
+    test('a valid emergency-fund target passes', () => {
+      expect(validateImportPayload({ settings: [row({ amount: 120_000, currency: 'BRL' })] }).problems).toEqual([]);
+    });
+
+    test.each([
+      [[row({ amount: 5 }, 'theme')], '`key` must be one of emergencyFund'],
+      [[{ key: 'emergencyFund', value: { amount: 5, currency: 'USD' } }], '`value` must be a JSON string'],
+      [[{ key: 'emergencyFund', value: '{nope' }], '`value` is not valid JSON'],
+      [[row({ amount: -5, currency: 'USD' })], '`value` `amount` must be a number from 0'],
+      [[row({ amount: 5, currency: 'EUR' })], '`value` `currency` must be "USD" or "BRL"'],
+    ])('%j is flagged', (rows, reason) => {
+      const { problems } = validateImportPayload({ settings: rows });
+      expect(problems[0]).toMatchObject({ table: 'settings', index: 0 });
+      expect(problems[0].reason).toContain(reason);
+    });
+
+    test('the same key twice is flagged', () => {
+      const valid = row({ amount: 1, currency: 'USD' });
+      const { problems } = validateImportPayload({ settings: [valid, valid] });
+      expect(problems[0]).toMatchObject({ table: 'settings', index: 1 });
+    });
+  });
+
   test('two analytics snapshots for the same period are flagged', () => {
     const { problems } = validateImportPayload({
       analyticsSnapshots: [validAnalytics, { ...validAnalytics, id: 'a2' }],

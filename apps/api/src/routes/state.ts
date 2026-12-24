@@ -2,6 +2,8 @@ import { Router } from 'express';
 import { all, get, runSync, transaction } from '../db';
 import { randomUUID } from 'node:crypto';
 import { validateImportPayload } from './statePayload';
+import { interestRecordedAt } from '../services/interestDates';
+import { backfillFxRates } from '../services/fxRates';
 
 export const stateRouter = Router();
 
@@ -18,12 +20,15 @@ stateRouter.get('/export', async (req, res) => {
   try {
     const trades = await all('SELECT * FROM trades ORDER BY time ASC');
     const history = await all('SELECT * FROM portfolio_snapshots ORDER BY ts ASC');
-    const interestBRLMonths = await all('SELECT month, amount, currency FROM interest WHERE currency = ? ORDER BY month DESC', [
-      'BRL',
-    ]);
-    const interestUSDMonths = await all('SELECT month, amount, currency FROM interest WHERE currency = ? ORDER BY month DESC', [
-      'USD',
-    ]);
+    // `created_at` travels with each month: it is when the interest entered the books (bug 22).
+    const interestBRLMonths = await all(
+      'SELECT month, amount, currency, created_at, fx_rate, fx_source FROM interest WHERE currency = ? ORDER BY month DESC',
+      ['BRL'],
+    );
+    const interestUSDMonths = await all(
+      'SELECT month, amount, currency, created_at, fx_rate, fx_source FROM interest WHERE currency = ? ORDER BY month DESC',
+      ['USD'],
+    );
     const cash = await get(CASH_SUM_SQL);
     const brlInterest = await get<{ total: number }>(
       'SELECT COALESCE(SUM(amount), 0) AS total FROM interest WHERE currency = ?',
@@ -39,6 +44,7 @@ stateRouter.get('/export', async (req, res) => {
     const priceCacheData = await all('SELECT * FROM price_cache ORDER BY symbol ASC');
     const assetChartCacheData = await all('SELECT * FROM asset_chart_cache ORDER BY symbol ASC');
     const analyticsData = await all('SELECT * FROM analytics_snapshots ORDER BY computed_at ASC');
+    const settingsData = await all('SELECT key, value, updated_at FROM settings ORDER BY key ASC');
     res.setHeader('Content-Disposition', 'attachment; filename="portfolio_data.json"');
     res.json({
       formatVersion: EXPORT_FORMAT_VERSION,
@@ -56,6 +62,7 @@ stateRouter.get('/export', async (req, res) => {
       priceCache: priceCacheData,
       assetChartCache: assetChartCacheData,
       analyticsSnapshots: analyticsData,
+      settings: settingsData,
     });
   } catch (err) {
     console.error('Error exporting state:', err);
@@ -87,8 +94,18 @@ stateRouter.post('/import', async (req, res) => {
       replace('trades', 'trades', () => {
         for (const t of payload.trades) {
           runSync(
-            'INSERT OR REPLACE INTO trades (id, symbol, side, qty, price, time, cash_entry_id) VALUES (?, ?, ?, ?, ?, ?, ?)',
-            [t.id ?? null, t.symbol, t.side, t.qty, t.price ?? null, t.time, t.cash_entry_id ?? t.cashEntryId ?? null],
+            'INSERT OR REPLACE INTO trades (id, symbol, side, qty, price, time, cash_entry_id, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            [
+              t.id ?? null,
+              t.symbol,
+              t.side,
+              t.qty,
+              t.price ?? null,
+              t.time,
+              t.cash_entry_id ?? t.cashEntryId ?? null,
+              t.fx_rate ?? null,
+              t.fx_source ?? null,
+            ],
           );
         }
       });
@@ -117,19 +134,23 @@ stateRouter.post('/import', async (req, res) => {
         runSync('DELETE FROM interest');
         const now = Date.now();
         for (const m of hasBrlMonths ? payload.interestReaisMonths : []) {
-          runSync('INSERT INTO interest (month, currency, amount, created_at) VALUES (?, ?, ?, ?)', [
+          runSync('INSERT INTO interest (month, currency, amount, created_at, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?)', [
             m.month,
             'BRL',
             m.amount,
-            now,
+            interestRecordedAt(m.month, m.created_at, now),
+            m.fx_rate ?? null,
+            m.fx_source ?? null,
           ]);
         }
         for (const m of hasUsdMonths ? payload.interestDollarsMonths : []) {
-          runSync('INSERT INTO interest (month, currency, amount, created_at) VALUES (?, ?, ?, ?)', [
+          runSync('INSERT INTO interest (month, currency, amount, created_at, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?)', [
             m.month,
             'USD',
             m.amount,
-            now,
+            interestRecordedAt(m.month, m.created_at, now),
+            m.fx_rate ?? null,
+            m.fx_source ?? null,
           ]);
         }
       }
@@ -154,6 +175,16 @@ stateRouter.post('/import', async (req, res) => {
               a.is_dismissed ?? 0,
             ],
           );
+        }
+      });
+
+      replace('settings', 'settings', () => {
+        for (const s of payload.settings) {
+          runSync('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)', [
+            s.key,
+            s.value,
+            typeof s.updated_at === 'number' ? s.updated_at : Date.now(),
+          ]);
         }
       });
 
@@ -214,13 +245,18 @@ stateRouter.post('/import', async (req, res) => {
       if (payload.cashEntries && Array.isArray(payload.cashEntries)) {
         runSync('DELETE FROM cash');
         for (const e of payload.cashEntries) {
-          runSync('INSERT OR REPLACE INTO cash (id, currency, amount, description, ts) VALUES (?, ?, ?, ?, ?)', [
-            e.id ?? randomUUID(),
-            e.currency,
-            e.amount,
-            e.description ?? '',
-            e.ts ?? Date.now(),
-          ]);
+          runSync(
+            'INSERT OR REPLACE INTO cash (id, currency, amount, description, ts, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [
+              e.id ?? randomUUID(),
+              e.currency,
+              e.amount,
+              e.description ?? '',
+              e.ts ?? Date.now(),
+              e.fx_rate ?? null,
+              e.fx_source ?? null,
+            ],
+          );
         }
       } else if (typeof payload.cashReais !== 'undefined' || typeof payload.cashDollars !== 'undefined') {
         const cashReais = Number(payload.cashReais) || 0;
@@ -248,6 +284,8 @@ stateRouter.post('/import', async (req, res) => {
       }
     });
 
+    // An older backup has no rates: date those records now, from what the database knows (FU-1).
+    await backfillFxRates().catch((err) => console.error('[state] rate backfill after restore failed:', err));
     res.json({ ok: true });
   } catch (err) {
     console.error('Error importing state:', err);

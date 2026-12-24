@@ -23,21 +23,22 @@ const TABLES = [
   'price_cache',
   'asset_chart_cache',
   'analytics_snapshots',
+  'settings',
 ];
 
 function seed(): void {
   db.transaction(() => {
     db.runSync(
-      "INSERT INTO cash (id, currency, amount, description, ts) VALUES ('c1', 'USD', -100, 'Trade', 1000), ('c2', 'BRL', 500, 'Deposit', 2000)",
+      "INSERT INTO cash (id, currency, amount, description, ts, fx_rate, fx_source) VALUES ('c1', 'USD', -100, 'Trade', 1000, 0.2, 'ptax'), ('c2', 'BRL', 500, 'Deposit', 2000, 0.21, 'entered')",
     );
     db.runSync(
-      "INSERT INTO trades (id, symbol, side, qty, price, time, cash_entry_id) VALUES ('t1', 'BTC', 'buy', 0.5, 200, '2026-01-01T00:00:00.000Z', 'c1'), ('t2', 'SOL', 'buy', 1, NULL, '2026-01-02T00:00:00.000Z', NULL)",
+      "INSERT INTO trades (id, symbol, side, qty, price, time, cash_entry_id, fx_rate, fx_source) VALUES ('t1', 'BTC', 'buy', 0.5, 200, '2026-01-01T00:00:00.000Z', 'c1', 0.2, 'ptax'), ('t2', 'SOL', 'buy', 1, NULL, '2026-01-02T00:00:00.000Z', NULL, 0.19, 'tick')",
     );
     db.runSync(
       "INSERT INTO portfolio_snapshots (id, t, ts, v, i, p, manual, note, brlusd_rate) VALUES ('s1', '2026-01-01T00:00:00.000Z', 1000, 10, 9, 1, 1, 'note', 0.19)",
     );
     db.runSync(
-      "INSERT INTO interest (month, currency, amount, created_at) VALUES ('2026-01', 'BRL', 12.5, 1), ('2026-02', 'USD', 3.5, 1)",
+      "INSERT INTO interest (month, currency, amount, created_at, fx_rate, fx_source) VALUES ('2026-01', 'BRL', 12.5, 1, 0.2, 'ptax'), ('2026-02', 'USD', 3.5, 1, 0.19, 'ptax')",
     );
     db.runSync(
       "INSERT INTO alerts (id, symbol, alert_type, threshold, condition, reference_price, is_active, created_at, current_price, previous_price, percentage_change, triggered_at, dismissed_at, is_dismissed) VALUES ('a1', 'BTC', 'value', 50, 'below', 60, 0, 5, 45, 70, -35.7, 6, 7, 1)",
@@ -48,6 +49,7 @@ function seed(): void {
     db.runSync(
       "INSERT INTO analytics_snapshots (id, computed_at, period, return_pct, max_drawdown_pct, max_drawdown_start, max_drawdown_end, sharpe_ratio, allocation_json, cost_vs_market_json) VALUES ('an1', 5, '1M', 1.5, -2.5, 1, 2, 0.7, '{}', '{}')",
     );
+    db.runSync(`INSERT INTO settings (key, value, updated_at) VALUES ('emergencyFund', '{"amount":120000,"currency":"BRL"}', 9)`);
   });
 }
 
@@ -62,14 +64,9 @@ function contents(): Record<string, unknown[]> {
   const out: Record<string, unknown[]> = {};
   for (const table of TABLES) {
     const rows = db.allSync<Record<string, unknown>>(`SELECT * FROM ${table}`);
-    out[table] = rows
-      .map((row) => {
-        // When a month of interest was restored is not part of the data it carries.
-        if (table !== 'interest') return row;
-        const { created_at: _ignored, ...rest } = row;
-        return rest;
-      })
-      .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    // Every column, interest's `created_at` included: it is when the interest entered the books,
+    // which the analytics and `recomputeHistoryAt` date it by (bug 22).
+    out[table] = rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   }
   return out;
 }
@@ -113,6 +110,48 @@ describe('a backup, end to end', () => {
 
     expect(response.status).toBe(200);
     expect(contents()).toEqual(before);
+  });
+
+  test('interest keeps the time it was recorded through a restore (bug 22)', async () => {
+    db.runSync("INSERT INTO interest (month, currency, amount, created_at) VALUES ('2026-01', 'BRL', 12.5, 1767300000000)");
+    const backup = await exportBackup();
+    expect((backup.interestReaisMonths as Array<Record<string, unknown>>)[0]).toMatchObject({
+      month: '2026-01',
+      created_at: 1767300000000,
+    });
+
+    wipe();
+    await importBackup(backup);
+
+    expect(db.getSync('SELECT created_at FROM interest')).toEqual({ created_at: 1767300000000 });
+  });
+
+  test('an older backup without recording times dates each month at its end, never in the future (bug 22)', async () => {
+    const response = await importBackup({
+      interestReaisMonths: [{ month: '2026-01', amount: 10 }],
+      interestDollarsMonths: [{ month: '2999-01', amount: 1 }],
+    });
+    expect(response.status).toBe(200);
+
+    const rows = db.allSync<{ month: string; created_at: number }>('SELECT month, created_at FROM interest ORDER BY month');
+    expect(rows[0]).toEqual({ month: '2026-01', created_at: Date.UTC(2026, 0, 31, 23, 59, 59, 999) });
+    // A month that has not ended yet is dated now, not in the future.
+    expect(rows[1].created_at).toBeLessThanOrEqual(Date.now());
+    expect(rows[1].created_at).toBeGreaterThan(Date.now() - 60_000);
+  });
+
+  test('an older backup without rates has its records dated after the restore (FU-1)', async () => {
+    db.runSync(
+      "INSERT INTO portfolio_snapshots (id, t, ts, v, i, p, brlusd_rate) VALUES ('r', 't', 1767225600000, 1, 1, 0, 0.18)",
+    );
+    const response = await importBackup({
+      trades: [{ id: 'old', symbol: 'BTC', side: 'buy', qty: 1, price: 1, time: '2026-01-01T12:00:00.000Z' }],
+      cashEntries: [{ id: 'dep', currency: 'BRL', amount: 100, ts: Date.parse('2026-01-01T12:00:00.000Z') }],
+    });
+    expect(response.status).toBe(200);
+
+    expect(db.getSync('SELECT fx_rate, fx_source FROM trades')).toEqual({ fx_rate: 0.18, fx_source: 'snapshot' });
+    expect(db.getSync('SELECT fx_rate, fx_source FROM cash')).toEqual({ fx_rate: 0.18, fx_source: 'snapshot' });
   });
 
   test('restoring over existing data removes what the backup does not have', async () => {
