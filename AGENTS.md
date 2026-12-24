@@ -37,13 +37,14 @@ npm run db:migrate     # apply pending schema migrations without starting the se
 npm run db:studio      # open Drizzle Studio (local DB browser)
 npm run mock:prices    # fill the local database with mock prices; --watch keeps them moving, --remove deletes them
 npm run audit:data     # read-only report of records today's rules would refuse; pass a path to a copy of the database
+npm run history:rebase # rewrite stored snapshots' i/p to net deposits and total P/L (FU-1); dry run unless `-- --apply`, which backs the db up first
 ```
 
 ## Architecture
 
 One SQLite database lives in `apps/api/data/` (created on first run):
 
-- **portfolio.db** — managed by **Drizzle ORM**; schema defined in `apps/api/src/schema.ts`. Tables: `trades`, `portfolio_snapshots`, `price_cache`, `asset_chart_cache`, `interest`, `cash`, `price_ticks`, `scenarios`, `alerts`, `analytics_snapshots`
+- **portfolio.db** — managed by **Drizzle ORM**; schema defined in `apps/api/src/schema.ts`. Tables: `trades`, `portfolio_snapshots`, `price_cache`, `asset_chart_cache`, `interest`, `cash`, `price_ticks`, `scenarios`, `alerts`, `analytics_snapshots` (legacy: nothing writes it any more, kept so old backups import), `benchmark_rates`, `settings` (JSON preferences such as the emergency-fund target; validated by `services/settingParsers.ts`, backed up)
 
 ### Backend layout
 
@@ -53,7 +54,7 @@ apps/api/src/
   app.ts                # Express app creation and web route mounting
   web.ts                # Web entrypoint: DB initialization, optional web modules, HTTP listener
   worker.ts             # Worker entrypoint: DB initialization and scheduled jobs
-  jobs/                 # Scheduled price, analytics, and history work
+  jobs/                 # Scheduled price, benchmark-rate (CDI / T-bill), and history work
   db.ts                 # portfolio.db connection: better-sqlite3 + Drizzle ORM; run/get/all helpers
   schema.ts             # Drizzle schema — single source of truth for portfolio.db tables
   models.ts             # TypeScript interfaces (Trade, HistoryPoint, CashPosition, …)
@@ -65,7 +66,10 @@ apps/api/src/
     resolvedPrices.ts      # Best known price per symbol, for display: quote, last tick, then last trade
     historyManager.ts      # Snapshot portfolio value every 30 min; delegates math to portfolioCalculator; exposes recomputeHistoryAt(ts)
     portfolioCalculator.ts # Binding shim: binds the shared calculator (packages/shared) to src/config/symbols.ts
-    analyticsService.ts    # Batch computation of return%, drawdown, Sharpe ratio per period; stores in analytics_snapshots
+    analyticsReport.ts     # GET /api/analytics: loads history, trades, cash, interest and rates, and assembles the report from packages/shared/performance
+    benchmarkRates.ts      # Fetches and stores CDI (Banco Central SGS 12), the 13-week T-bill (Yahoo ^IRX) and PTAX (SGS 1) into benchmark_rates
+    fxRates.ts             # The BRL/USD rate of each record's day (PTAX first) and the backfill that dates trades, cash and interest
+    historyRebase.ts       # Plan/backup/apply for `npm run history:rebase`
     ntfyService.ts         # Send alert notifications over ntfy.sh (same topic as the OpenCode phone alerts)
     migration.ts           # Import legacy portfolio_data.json
   routes/                     # Express routers, all mounted at /api/
@@ -82,6 +86,8 @@ packages/shared/
   src/domain/money.ts    # formatMoney, parseMoney, brlToUSD/usdToBRL, createSymbolClassifier (isBRLAsset / isBRLNonBond / isBRLBond)
   src/domain/portfolio.ts # createPortfolioCalculator(symbols): isBRLNonBond, replayFIFOLots, replayTradesWithRealized
   src/domain/valuation.ts # computeValuation: the one implementation of invested cost, BRL conversion, per-position P/L and the allocation split
+  src/domain/performance.ts # the analytics numbers: time/money-weighted return, CDI/T-bill benchmarks, risk, per-asset contribution, exposure, cash yield
+  src/domain/moneySummary.ts # readLedgerFlows (the one reading of what a deposit is) and computeMoneySummary (the dashboard cards, in US$ and R$)
   src/domain/projection.ts # computeProjection: least-squares trend of the history, extended forward
   dist/                  # Build output, gitignored. `main`/`types` point here; apps/api imports the package through it
 ```
@@ -93,6 +99,59 @@ scenario and a snapshot unable to disagree. The history writer passes
 history point`) instead of valuing an open position at `0`, because a snapshot
 written with an unpriced position is wrong permanently. Left unset — the
 dashboard and simulator path — a missing price is `0`.
+
+### Money and currency (FU-1)
+
+Every trade, cash entry and interest month stores `fx_rate` (US$ per R$ on its
+day) and `fx_source` (`entered` > `ptax` > `tick` > `snapshot` > `estimate` >
+`current`). Routes set it on create; `backfillFxRates` dates anything without
+one (web startup, after each rate refresh, after a restore) and upgrades weaker
+sources when PTAX arrives. `entered` — the rate a cross-currency trade actually
+settled at — is never replaced.
+
+The definitions are load-bearing:
+
+- **Net deposits** = cash entries not linked to a trade, each at its own rate,
+  minus recorded interest (interest is also inside a cash entry — a recorded
+  convention), plus any trade no cash entry paid for (funded from outside).
+  `readLedgerFlows` is the only implementation; the cards, the analytics and the
+  history writer all call it.
+- **Market P/L** is each asset in its own currency: open positions at today's
+  rate, sales at the sale's rate, interest at its month end. Buying BOVA11 with
+  reais is not a currency event.
+- **Currency effect** = money held in the other currency at today's rate instead
+  of the rate it arrived at. It is computed directly, and `value − deposits −
+market − currency effect` is reported as `unreconciled` rather than hidden.
+- **Snapshots** store `i` = net deposits and `p` = `v − i` (total P/L, currency
+  included). Older rows are rewritten by `npm run history:rebase`; `v` is never
+  touched.
+
+### Analytics
+
+`GET /api/analytics?period=&currency=` is computed on request by
+`services/analyticsReport.ts` from `packages/shared/src/domain/performance.ts`.
+The definitions are load-bearing; keep them when changing the page:
+
+- **P/L is value − net deposits** per daily close, with net deposits read from
+  the dated records (`readLedgerFlows` / `netDepositsAt`), not from the
+  snapshots' stored `i`. Snapshots supply only the value `v`. So the analytics
+  agree with the dashboard cards, and a currency loss on BRL cash is a loss in
+  US$ (and nothing in R$), whatever the stored history holds.
+- **Return is time-weighted**: daily `ΔP/L ÷ previous value`, chained. "Your
+  return" is money-weighted (Modified Dietz). Drawdown and volatility are
+  measured on the time-weighted index, so a deposit cannot hide a fall.
+- **Reporting currency is real, not a relabel.** In BRL, values are converted at
+  each day's rate and deposits at their own day's. Cash benchmarks compound in
+  their own currency and are then converted: BRL cash in dollars = (1 + CDI) ×
+  (1 + change of the real) − 1, so a strong CDI can still be a dollar loss.
+- **Risk-free for Sharpe/Sortino is cash in the reporting currency** (T-bill for
+  USD, CDI for BRL), and both need at least 20 daily returns.
+- **Benchmarks** live in `benchmark_rates` (CDI % per business day; T-bill
+  annual %; PTAX R$ per US$). A day past the last stored rate accrues at that
+  rate and is counted in `benchmarks.estimatedDays`; no rates at all means no
+  comparison rather than an assumed number.
+- **The emergency-fund target** is a server setting (`settings` table), in the
+  currency it was entered in.
 
 ### Static assets
 
@@ -122,8 +181,7 @@ apps/web/
   src/config/nav.ts     # the nav table - one entry per header link, `tab` for the dashboard's sub-view, mark a page `migrated` to give it a real route
   src/composables/useApi.ts # openapi-fetch client (baseUrl /api) + ApiError and request()
   src/composables/useMoney.ts # display helpers; currency math comes from packages/shared
-  src/composables/useAnalyticsCharts.ts # the three Chart.js configurations, as computed refs
-  src/composables/useAnalyticsTooltips.ts # metric tooltip content as structured data (no v-html)
+  src/composables/useAnalyticsFormat.ts # analytics display formatting only (percent, pp, money in the reporting currency); no arithmetic
   src/composables/useDocumentTitle.ts # per-page <title> (client-side navigation does not reload)
   src/composables/useTradeForm.ts, useAlerts.ts, useSettings.ts, useCashflow.ts, useDisplayComputeds.ts # the dashboard store's slices (IMPROVEMENT-PLAN 4.1 + its follow-up): each takes its deps as getters/callbacks so it never imports the store, and the store destructures them under the old names so no .vue consumer changes
   src/stores/persistPlugin.ts   # Pinia plugin: mirrors opted-in state keys into localStorage
@@ -156,6 +214,12 @@ from a static mount.
 **CI is a five-job matrix** (`.github/workflows/ci.yml`): `lint` (eslint + `prettier --check`), `build` (typecheck + build), `unit` (build first, then `npm test` — the seam test asserts against `apps/web/dist`), `e2e` (build, install Chromium, run `e2e/`, upload the report on failure), and `docker`, which `needs` all four and _smokes the built image_ rather than only building it. A green build is not a running container, and nothing tested the difference. `npm run check` locally is `lint → format:check → build → test`.
 
 **The e2e suite runs the built bundle against a temporary database.** `e2e/start-server.mjs` sets `PORTFOLIO_DATA_DIR` (an opt-in override in `db.ts`, unset in every normal run) to a fresh temp directory, seeds it from `fixtures/portfolio_data.json`, and deletes it afterwards — so a test can add a trade without any possibility of touching the real `portfolio.db`. See [e2e/README.md](e2e/README.md) before adding a test, in particular: **do not assert market prices**, because the worker is not running and `price_cache` is empty.
+
+**The UI kit: `ui-*` classes and `components/ui/`.** New UI uses one set of controls, defined globally in `components.css` with tokens (`--ui-*`) in `base.css`: `ui-btn` (+ `-primary` / `-secondary` / `-ghost` / `-danger` / `-sm`), `ui-icon-btn`, `ui-seg` (every two-to-four-way toggle; the selected button has `.on` and `aria-pressed`), `ui-field` / `ui-label` / `ui-input` / `ui-select` / `ui-affix` (a currency in front of a field), `ui-badge`, `ui-notice`, `ui-empty`, `ui-toast`. Icons are `UiIcon` (stroke paths in `ui/icons.ts`, never emoji, never `v-html`). The Holdings page is built entirely from them; Analytics and Simulation still use the older `.btn` / `.chip`, which stay untouched until those pages are redesigned, so do not restyle those classes globally.
+
+**Never `window.confirm`, `alert` or `prompt`.** Every confirmation is `ConfirmDialog` (title, one sentence on what happens, the record as label → value rows, Cancel + action); anything with inputs is `UiDialog`. `UiDialog` handles Escape, backdrop click, a focus trap and returning focus to the opener; a destructive action is red and focuses Cancel, so Enter cannot confirm it. On screens up to 800px the dialog is a bottom sheet with full-width buttons. Because the shell mounts dialogs (`SettingsModal.vue`), their styles must stay global in `components.css`.
+
+**Holdings is responsive at 1100px (side-by-side rows stack), 800px (phone: tables become two-line stacked rows via `db-stack` + `d-only` / `m-only`, forms reflow, inputs use 16px text so iOS does not zoom) and 380px (two-column grids go to one).** The Market P/L by source chart turns vertical below 560px of card width: one column per source in a strip that scrolls sideways, with the value axis pinned (HTML, positioned from the chart's scale in `onDrawn`) and the tooltip hosted outside the strip so it is never clipped. Asset colours come from `assetColors.ts` (fixed per asset, grouped by class), never from a palette cycled by position.
 
 **A view never renders navigation.** The header row is the shell's; a page contributes content and, optionally, a `PageHeader` for its own title plus `page-actions` for controls that mean nothing outside it (the simulator's three buttons). Adding a second row of buttons to a view is the failure this replaced. The migration itself is finished — there is nothing left in `pages/` to move, so this is now a rule rather than a procedure.
 
@@ -206,20 +270,21 @@ All routes mount at `/api/`. See [openapi.yaml](apps/api/openapi.yaml) and [BACK
 
 Key route files and what they own:
 
-| File                  | Endpoints                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `routes/state.ts`     | `GET /api/state/export`, `POST /api/state/import` - the application's only backup mechanism. Export carries every table that cannot be re-derived (trades, snapshots, interest, cash, alerts, scenarios, `price_cache`, `asset_chart_cache`, `analytics_snapshots`) and excludes `price_ticks`, which is refetched from Yahoo and would exceed the 10 MB body limit the import accepts. Import **replaces** every table the payload carries. `DELETE /api/state` ("Erase All") is gone - it wiped four tables, left four others behind, and a restore is now a true replace |
-| `routes/health.ts`    | `GET /api/health` — uptime + last price/asset-cache timestamps; `503` when the DB read fails, which is what the container healthcheck keys on                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `routes/trades.ts`    | `GET/POST/DELETE /api/trades`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `routes/prices.ts`    | `GET /api/prices`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `routes/asset.ts`     | `GET /api/asset/:symbol` — rolling price history for charts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `routes/history.ts`   | `GET /api/history`, `POST /api/history/point`, `DELETE /api/history/:id`, `GET /api/history/ohlc`                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `routes/cash.ts`      | `GET/PUT /api/cash`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `routes/interest.ts`  | `GET/POST/DELETE /api/interest`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `routes/alerts.ts`    | Alert CRUD + triggered alerts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `routes/scenarios.ts` | Simulation scenarios (save/load)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| `routes/analytics.ts` | `GET /api/analytics` — analytics snapshots                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `routes/portfolio.ts` | `GET /api/portfolio/valuation?cash=with-cash\|investments` — the portfolio's derived values (totals, invested cost, per-position P/L, allocation split, `salesCount`), computed by `computeValuation` from `packages/shared`. The dashboard renders these; it does not recompute them. The simulator cannot use this endpoint — its prices are hypothetical and change on every keystroke — so it calls the same `computeValuation` locally, with `realizedFromSells` from the FIFO walk                                                                                    |
+| File                  | Endpoints                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `routes/state.ts`     | `GET /api/state/export`, `POST /api/state/import` - the application's only backup mechanism. Export carries every table that cannot be re-derived (trades, snapshots, interest, cash, alerts, scenarios, `price_cache`, `asset_chart_cache`, `analytics_snapshots`, `settings`) and excludes `benchmark_rates` and `price_ticks`, which is refetched from Yahoo and would exceed the 10 MB body limit the import accepts. Import **replaces** every table the payload carries. `DELETE /api/state` ("Erase All") is gone - it wiped four tables, left four others behind, and a restore is now a true replace |
+| `routes/health.ts`    | `GET /api/health` — uptime + last price/asset-cache timestamps; `503` when the DB read fails, which is what the container healthcheck keys on                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `routes/trades.ts`    | `GET/POST/DELETE /api/trades`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `routes/prices.ts`    | `GET /api/prices`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `routes/asset.ts`     | `GET /api/asset/:symbol` — rolling price history for charts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `routes/history.ts`   | `GET /api/history`, `POST /api/history/point`, `DELETE /api/history/:id`, `GET /api/history/ohlc`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `routes/cash.ts`      | `GET/PUT /api/cash`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `routes/interest.ts`  | `GET/POST/DELETE /api/interest`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `routes/alerts.ts`    | Alert CRUD + triggered alerts                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `routes/scenarios.ts` | Simulation scenarios (save/load)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `routes/analytics.ts` | `GET /api/analytics?period=&currency=` — the analytics report, computed on request (30 s cache)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `routes/settings.ts`  | `GET /api/settings`, `PUT /api/settings/emergency-fund` — preferences stored with the data (and the backup), not in the browser                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `routes/portfolio.ts` | `GET /api/portfolio/valuation?cash=with-cash\|investments` — the portfolio's derived values (totals, invested cost, per-position P/L, allocation split, `salesCount`), computed by `computeValuation` from `packages/shared`. The dashboard renders these; it does not recompute them. The simulator cannot use this endpoint — its prices are hypothetical and change on every keystroke — so it calls the same `computeValuation` locally, with `realizedFromSells` from the FIFO walk                                                                                                                      |
 
 ### Authentication and exposure
 
@@ -473,8 +538,8 @@ ASC`, never rowid — on this database they differ), because a FIFO walk on
   `ApiError.isConflict` on the client with it, which is documented as covering
   exactly this case. A status that depends on message wording breaks the moment
   someone rewords the message.
-- **`analyticsService` reads `interest` unfiltered and books anything that is not
-  BRL as USD.** `row.currency === 'BRL' ? amount * brlRate : amount`, so a row in
+- **`analyticsReport` reads `interest` unfiltered and books anything that is not
+  BRL as USD.** `r.currency === 'BRL' ? amount * fx : amount`, so a row in
   a third currency is silently counted at 1:1. The one stray EUR row that did
   exist has been deleted; the _conversion_ is still the fragile part, and a
   `uniqueIndex` or a currency check on `interest` would be the durable fix.

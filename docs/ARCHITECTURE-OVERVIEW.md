@@ -32,7 +32,7 @@ flowchart LR
             direction TB
             PriceJob[Price refresh job]
             HistoryJob[History snapshot job]
-            AnalyticsJob[Analytics refresh job]
+            BenchmarkJob[Benchmark rate job - CDI and T-bill]
         end
     end
 
@@ -46,6 +46,7 @@ flowchart LR
         CoinGecko[CoinGecko]
         Yahoo[Yahoo Finance]
         Exchange[ExchangeRate API]
+        BCB[Banco Central SGS]
         Ntfy[ntfy.sh]
     end
 
@@ -57,11 +58,12 @@ flowchart LR
 
     Calculator --> Portfolio
     Calculator --> HistoryJob
-    Calculator --> AnalyticsJob
 
     PriceJob --> Portfolio
     HistoryJob --> Portfolio
-    AnalyticsJob --> Portfolio
+    BenchmarkJob --> Portfolio
+    BenchmarkJob --> BCB
+    BenchmarkJob --> Yahoo
 
     PriceJob --> CoinGecko
     PriceJob --> Yahoo
@@ -119,19 +121,16 @@ erDiagram
         real profit
     }
 
-    analytics_snapshots {
-        text id PK
-        integer computed_at
-        text period
-        real return_pct
-        real max_drawdown_pct
-        real sharpe_ratio
+    benchmark_rates {
+        text series PK
+        text date PK
+        real rate
+        integer fetched_at
     }
 
     trades ||--o{ portfolio_snapshots : "used to calculate"
     price_ticks ||--o{ price_cache : "latest projection"
     price_cache ||--o{ portfolio_snapshots : "current prices"
-    portfolio_snapshots ||--o{ analytics_snapshots : "analytics input"
 ```
 
 The complete portfolio schema is in [apps/api/src/schema.ts](../apps/api/src/schema.ts).
@@ -218,7 +217,9 @@ the only metrics path.
 Some tables are derived read models, but they are better described as materialized views or projections:
 
 - `portfolio_snapshots`: precomputed portfolio value over time
-- `analytics_snapshots`: precomputed return, drawdown, Sharpe ratio, and allocation data
+- `benchmark_rates`: daily CDI and T-bill rates, re-fetchable from their sources
+
+`analytics_snapshots` is legacy: analytics are now computed on request, and the table is kept only so older backups still import.
 
 `price_ticks` is an append-only historical event log. It preserves every observed price rather than only the latest one.
 
@@ -226,14 +227,15 @@ Some tables are derived read models, but they are better described as materializ
 
 There are **service modules**, but not independently deployed services.
 
-| Module                | Responsibility                                      |
-| --------------------- | --------------------------------------------------- |
-| `priceFetcher`        | Fetches prices, updates caches, records price ticks |
-| `historyManager`      | Periodically creates portfolio history snapshots    |
-| `portfolioCalculator` | Pure portfolio and FIFO calculations                |
-| `analyticsService`    | Computes return, drawdown, Sharpe ratio, allocation |
-| `ntfyService`         | Sends alert notifications over ntfy.sh              |
-| Route modules         | HTTP API endpoints                                  |
+| Module                | Responsibility                                              |
+| --------------------- | ----------------------------------------------------------- |
+| `priceFetcher`        | Fetches prices, updates caches, records price ticks         |
+| `historyManager`      | Periodically creates portfolio history snapshots            |
+| `portfolioCalculator` | Pure portfolio and FIFO calculations                        |
+| `analyticsReport`     | Assembles the analytics report from shared domain functions |
+| `benchmarkRates`      | Fetches and stores daily CDI and T-bill rates               |
+| `ntfyService`         | Sends alert notifications over ntfy.sh                      |
+| Route modules         | HTTP API endpoints                                          |
 
 The route and domain modules run in the web process, while scheduled price, history, and analytics work runs in the worker process. They are still part of one deployable application and share the same database file, so a database or mounted-volume failure affects both roles.
 
@@ -311,7 +313,7 @@ Document the target workload before changing the architecture:
 - Acceptable analytics delay
 - Availability and recovery targets
 
-The current system favors freshness and simplicity over horizontal scalability. Scheduled price updates run every 8 minutes, analytics every 24 hours, and history snapshots every 30 minutes.
+The current system favors freshness and simplicity over horizontal scalability. Scheduled price updates run every 8 minutes, benchmark rates every 12 hours, and history snapshots every 30 minutes.
 
 ### 2. Estimate capacity
 

@@ -10,8 +10,8 @@ form in headless Chromium or directly against the API, using throwaway databases
 | ------------------------- | ----- |
 | Real bugs, still open     | 10    |
 | Needs a decision from you | 1     |
-| Already fixed             | 16    |
-| Follow-ups, not started   | 4     |
+| Already fixed             | 20    |
+| Follow-ups, not started   | 5     |
 | Investigated, not a bug   | 8     |
 
 **Priority** combines how much damage a bug does with how often it is likely to happen. A silent error that corrupts
@@ -76,31 +76,6 @@ Numbers are stable IDs, so they stay the same when a bug is fixed or a new one i
 Found in the overall review on 2026-12-23, and agreed as follow-ups. None of them has been started. The figures come from
 scenarios with known answers, run on throwaway servers.
 
-### FU-1. Figures hide currency moves
-
-Everything is converted at today's BRL/USD rate, including the past.
-
-| Scenario                                | Rate 0.20 | Rate 0.10 | Correct?                              |
-| --------------------------------------- | --------- | --------- | ------------------------------------- |
-| R$1,000 portfolio: total value          | $200      | $100      | Yes                                   |
-| Total Invested                          | $200      | $100      | No, $200 went in                      |
-| Total Deposits                          | $200      | $100      | No, past deposits cannot change       |
-| Unrealized P/L                          | $0        | $0        | No, a $100 drop shows as no loss      |
-| Realized P/L on a finished R$100 profit | $20       | $10       | No, a closed sale should stay settled |
-
-- **Where:** `computeValuation` and `computeRealizedFromSales` in `packages/shared/src/domain/valuation.ts`.
-- **Also:** Total Deposits is not a record of deposits. It is calculated as invested minus realized.
-- **Likely shape of a fix:** record the exchange rate on each trade and deposit, and report currency gains separately.
-- **Depends on:** the open question below. Bug 18 should be designed with it, since both change how history is calculated.
-
-### FU-2. Interest is easy to record wrongly
-
-Recording $50 of interest raised realized P/L by $50 and lowered Total Deposits by $50, but cash and total value did not change.
-From reading the logic, a separate cash entry also seems to be needed, or deposits end up understated. Nothing warns about this.
-
-- **Where:** `apps/api/src/routes/interest.ts` and `computeValuation`.
-- **To settle:** whether recording interest should move the cash itself. Best done with FU-1.
-
 ### FU-3. Restoring a backup skips the rules
 
 `POST /api/state/import` returned `200` for a trade with the side `banana`, a negative quantity, a date of `garbage`, and a sale of
@@ -117,15 +92,31 @@ rather than 0. No wrong figure was seen on screen, and the new rules have tolera
 - **Likely shape of a fix:** round cash to cents when it is saved. Moving everything to whole cents would be a large rewrite, and
   is not worth it for now.
 
-## Open question: USD or BRL?
+### FU-5. "Effect of cash" uses today's cash weight
 
-**Should the portfolio be measured in USD or BRL?** There is no answer yet, and nothing depends on it until FU-1 starts.
+The Cash tab estimates what holding cash added to or took from the period return as
+cash weight × (cash return − invested-asset return). The weight is today's, applied to the whole period.
 
-- **Today:** USD is the reporting currency, and BRL amounts are converted at today's rate.
-- **Why it matters:** if BRL is the real currency, a falling real is not a loss in the same way, and a USD-first view may mislead.
-  If USD is, the app should show the loss that FU-1 hides.
-- **Keeping both open:** recording the rate on each trade and deposit would allow either view later.
-- **Taxes are not a factor.** These figures are not used for tax, so they do not need to follow a tax authority's rules.
+- **Where:** `cashEffect` in `packages/shared/src/domain/performance.ts`, called from `services/analyticsReport.ts`.
+- **Impact:** if cash was 20% of the portfolio for most of the year and is 50% today, the effect is overstated. The page labels it
+  an estimate.
+- **Likely shape of a fix:** average the daily cash weight over the period, from the cash ledger and the daily snapshots.
+
+### FU-6. No market benchmark
+
+The analytics compare the portfolio only with cash (CDI and the T-bill). There is no answer to "would holding an index have done
+better?".
+
+- **Likely shape of a fix:** a third comparison line from an index already priced, such as SPY, BOVA11 or BTC, chosen on the page.
+  Prices are in `price_ticks`, so no new source is needed.
+
+### FU-7. Days are split at midnight UTC
+
+Daily closes, and so every daily return, group snapshots by UTC day (`toDailyCloses`). In São Paulo, 21:00 onwards falls on the
+next UTC day.
+
+- **Impact:** small: a late-evening change is counted on the next day. Period totals are unaffected.
+- **Likely shape of a fix:** group by the `America/Sao_Paulo` calendar day.
 
 ## Other review findings, not yet scheduled
 
@@ -141,6 +132,9 @@ Recorded so they are not lost. No decision has been made on these.
   because `routes/portfolio.ts` does not pass the fallback prices the others do.
 - **Simplification:** merge the trade logic in `simulation.ts` and `useTradeForm.ts`, remove the bond handling (no asset is a bond),
   remove `getPrices` and the read-only `PUT /api/cash`, and stop fetching prices on a write that then skips its snapshot.
+- **Analytics housekeeping** (from the analytics redesign): the README screenshot and demo GIF still show the old Analytics page
+  (`scripts/build-demo-gif.mjs` regenerates them); the legacy `analytics_snapshots` table can be dropped once backups that carry
+  it no longer need to import; and self-hosting the Inter font would fix bug 17 and remove an external request from every page.
 - **Housekeeping:** the `overrides` in `apps/api/package.json` do nothing, an error message names a `migrate:backfill-prices` command
   that does not exist, and `IMPROVEMENT-PLAN.md` is long enough to be hard to keep current.
 
@@ -162,12 +156,20 @@ one), and the database safety settings.
   enough that the trade form asks first. A buy at $0 stays refused.
 - **A held asset is never valued at zero** (decided 2026-12-23). See "Missing prices" below.
 - **Margin trades are not used** (decided 2026-12-23), so the cash rule needs no exception for them.
+- **USD and BRL are both reporting currencies** (decided 2026-12-24), switchable on the dashboard cards and the analytics. What
+  matters is the dollar amount, so US$ is the default. This answers the former "Open question: USD or BRL?".
+- **Currency is one figure, not part of every trade** (decided 2026-12-24). An asset's result is in its own currency; everything
+  the BRL/USD rate did is the "Currency effect". Buying BOVA11 with reais is not a currency event; money changing currency
+  (buying BTC with reais, converting cash) is. See "Currency moves (was FU-1)" below.
+- **Interest is recorded twice, on purpose** (decided 2026-12-24): in the Interest tab, and inside the month's cash entry, which
+  may also contain savings or spending. A deposit is therefore cash minus recorded interest. This settles FU-2.
 
 ## Decisions for you
 
-| Question                                          | Current behaviour                                                                                                                                                       | Suggestion                                                                       |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| What should happen to trades with a `null` price? | Import still accepts them (`statePayload.ts:74`). They take the current market price as cost, so P/L stays 0 and invested drifts with the market. They deducted no cash | Keep accepting old backups, and repair existing rows by hand. The query is below |
+| Question                                                      | Current behaviour                                                                                                                                                       | Suggestion                                                                                                        |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Re-date interest in databases restored before the bug 22 fix? | Months from one restore all share that restore's `created_at`, so the analytics put their interest on that day                                                          | Restore an older backup if you have one; otherwise re-date each such month to its month end with a one-off script |
+| What should happen to trades with a `null` price?             | Import still accepts them (`statePayload.ts:74`). They take the current market price as cost, so P/L stays 0 and invested drifts with the market. They deducted no cash | Keep accepting old backups, and repair existing rows by hand. The query is below                                  |
 
 To find these in your data, along with oversold sales and negative cash, run `npm run audit:data` on a copy of the database.
 See "Auditing your data" in `docs/GETTING-STARTED.md`.
@@ -191,6 +193,10 @@ See "Auditing your data" in `docs/GETTING-STARTED.md`.
 | Deleting a deposit could leave cash negative (was bug 20)      | Fixed on this branch. See below                                                                                         |
 | A missing price showed as a 100% loss (was bug 6)              | Fixed on this branch. See below                                                                                         |
 | "Adding a trade" e2e test passed only through timing           | `4a3b843`. Passes with tracing off, and a new test no longer depends on timing                                          |
+| A restore dated all interest to the restore (was bug 22)       | Fixed on `feat/analytics-redesign`. See below                                                                           |
+| Figures hid currency moves (was FU-1)                          | Fixed on `feat/analytics-redesign`. See below                                                                           |
+| Realized gains on BRL sales drifted with the rate (was bug 23) | Fixed on `feat/analytics-redesign`, as part of FU-1                                                                     |
+| Interest was easy to record wrongly (was FU-2)                 | Settled by a recorded convention. See "Decisions made"                                                                  |
 | OpenTelemetry logs silently dropped                            | `78d99f2`. Introduced by my upgrade and caught before committing. Logs reach a local collector from both web and worker |
 
 ### Trade date (was bug 1)
@@ -320,6 +326,45 @@ through a restore changes nothing.
 
 **Known limit:** the check cannot catch a fallback ticker in the right currency that is a different asset. `BTC`'s list ends with
 the ticker `BTC`, which on Yahoo may not be bitcoin itself. That list is only used for chart history, not for the prices stored.
+
+### Interest dates on restore (was bug 22)
+
+`created_at` is when a month of interest entered the books. The analytics date interest by it, and `recomputeHistoryAt`
+counts only interest recorded by a given time. The export left it out and the restore stamped every month with the time
+of the restore, so after a restore every period showed the wrong interest, net deposits and money-weighted return.
+
+- **Now:** the export carries `created_at` and the restore keeps it. A backup without it (older exports, the fixture) dates
+  each month at its month end, which is when it was earned, and a month still in progress at the restore time, never later.
+  The import refuses a `created_at` that is not a positive timestamp.
+- **Tested:** the backup round trip now compares `created_at` too. On the fixture, interest went from all $1,699 on the seed
+  day to $223 in the last month, $633 in three months and $784 since the history began.
+- **Not repaired:** a database that was already restored before this fix still carries the restore time, and exporting it
+  copies that time into the new backup. Restoring an **older** backup (one without `created_at`) re-dates the months
+  correctly. Re-dating rows in place is possible, since every month from one restore shares a single time, but it changes
+  stored records, so it is left as a decision.
+
+### Currency moves (was FU-1)
+
+Everything used to be converted at today's BRL/USD rate, the past included, so a fall of the real showed as no loss: R$1,000
+deposited at 0.20 read as a $100 deposit and $0 P/L once the rate was 0.10. The analytics inherited it: R$1,000 of cash with the
+real 20% weaker read as 0% in US$ and +25% in R$, where the truth is −20% and 0%.
+
+- **Rates on every record:** each trade, cash entry and interest month stores the rate of its day (`fx_rate`, US$ per R$) and
+  where it came from (`fx_source`). The source is Banco Central's official PTAX, fetched with the CDI and T-bill benchmarks;
+  without it, a recorded quote, a snapshot, the nearest known rate or today's, and the record says which. A cross-currency trade
+  keeps the rate it actually settled at (`entered`), which is never replaced; weaker sources are upgraded when PTAX arrives.
+- **Four cards:** current value = net deposits + market P/L + currency effect, in US$ or R$ (`computeMoneySummary`). Net deposits
+  keep the rate of their day; market P/L is each asset in its own currency (open positions at today's rate, sales at the sale
+  date's, interest at its month end); the currency effect is money held in the other currency at today's rate instead of the
+  rate it arrived at. It is computed directly and checked against the other three: anything that does not reconcile is shown.
+- **One reading of the records:** `readLedgerFlows` decides what a deposit is for the cards, the analytics and the history writer.
+  A trade with no cash entry counts as funded from outside; recorded interest is assumed to be inside a cash entry.
+- **History:** snapshots store `i` = net deposits and `p` = total P/L (`v − i`, currency included); `v` is unchanged. Older
+  snapshots are rewritten by `npm run history:rebase` (dry run by default; `--apply` copies the database file first).
+- **Tested:** the approved mockup's example portfolio reproduces its figures exactly in both currencies, with nothing
+  unreconciled; the R$1,000-cash case gives −20% / 0% through the real valuation.
+- **Not covered:** the simulator keeps its own what-if figures at today's rate. Deposits cannot yet be given a rate by hand (a
+  trade can, through the amount actually paid).
 
 ## Investigated, not a bug
 

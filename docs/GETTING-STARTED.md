@@ -67,7 +67,7 @@ npm run start:worker
 
 They are independent by design. The web process serves HTTP; the worker runs the
 scheduled jobs (price refresh every 8 minutes, a portfolio snapshot every 30
-minutes, analytics once a day). Running the worker while you are editing means
+minutes, CDI and T-bill rates twice a day). Running the worker while you are editing means
 snapshots land in your development database from prices you did not ask for, and
 it overwrites mock prices, so `APP_ROLE=web` is usually what you want.
 
@@ -125,6 +125,7 @@ the store tests run in jsdom against a stubbed API client.
 | `npm run db:generate`                   | generate a Drizzle migration after editing `schema.ts` |
 | `npm run db:migrate`                    | apply pending migrations without starting the server   |
 | `npm run db:studio`                     | open Drizzle Studio against the local database         |
+| `npm run history:rebase`                | rewrite stored history to the FU-1 meaning (dry run)   |
 | `npm run demo:build`                    | regenerate `docs/dashboard-demo.gif` from the real app |
 | `npm run demo:stills`                   | regenerate the README screenshots in `docs/images/`    |
 
@@ -211,6 +212,42 @@ Exit code 0 means no problems, 2 means problems were found, and 1 means it could
 It cannot detect a trade saved with the wrong date or market price, so compare those with
 your broker records. The copy holds your full portfolio, so delete it when you are done.
 
+## Exchange rates and history
+
+Every trade, cash entry and interest month carries the BRL/USD rate of its day, so
+a deposit keeps its dollar value and the dashboard can show the currency effect on
+its own (see FU-1 in `docs/BUG-FINDINGS.md`). Rates come from Banco Central's
+official PTAX, which the worker fetches twice a day with the CDI and T-bill rates.
+
+**After upgrading to this version:**
+
+1. Start the app with the worker. It fetches PTAX back to your first record and dates
+   every trade, cash entry and interest month; the log says how many
+   (`[fx] dated … trades, … cash entries, … interest months`). Until PTAX is fetched,
+   records are dated from the app's own recorded rates and marked as such, then
+   upgraded.
+2. Preview the history rewrite. Snapshots written before this version hold net
+   invested at that day's rate, so the history chart still hides currency moves:
+
+   ```bash
+   npm run history:rebase                                             # locally: a dry run, nothing is written
+   docker compose exec portfolio node apps/api/dist/rebaseHistory.js  # in Docker (the image has no ts-node)
+   ```
+
+   It lists how many snapshots would change and the largest change. Expect changes
+   about the size of currency moves on your reais. A very large one means a record is
+   dated differently from the history — for example an opening balance entered with
+   today's date — which is worth checking (and `npm run audit:data` helps) before
+   applying.
+
+3. Apply it with `npm run history:rebase -- --apply` (in Docker, add `--apply` to the
+   `node` command). The database file is copied to
+   `portfolio.before-history-rebase-<time>.db` next to it first. Market values are
+   never changed, and a second run finds nothing to do.
+
+The analytics do not depend on step 3: they read deposits from the records, so they
+are right as soon as the records are dated.
+
 ## Backup and restore
 
 `GET /api/state/export` is the only backup, and `POST /api/state/import` is a
@@ -219,8 +256,9 @@ restoring an older backup can undo a later mistake. An absent key leaves its
 table untouched, so a partial payload cannot empty a table.
 
 The export carries every table that cannot be re-derived — trades, snapshots,
-interest, cash, alerts, scenarios and the three caches — and excludes
-`price_ticks`, which is refetched from Yahoo and is 28 MB of the file. Including
+interest, cash (each with the exchange rate of its day), alerts, scenarios,
+settings and the three caches — and excludes `benchmark_rates` (refetched from
+Banco Central and Yahoo) and `price_ticks`, which is refetched from Yahoo and is 28 MB of the file. Including
 it would exceed the body limit the import accepts, so the app could no longer
 restore its own backup. It also excludes `__drizzle_migrations`, so a restore
 cannot claim a migration history it does not have.
