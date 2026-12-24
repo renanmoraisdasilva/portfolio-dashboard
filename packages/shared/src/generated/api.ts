@@ -15,8 +15,9 @@ export interface paths {
          * Export full app state as JSON
          * @description The application\'s only backup. Carries every table that cannot be
          *     re-derived: trades, portfolio_snapshots (including brlusd_rate), interest,
-         *     cash, alerts, scenarios, price_cache, asset_chart_cache and
-         *     analytics_snapshots. Excludes price_ticks, which is refetched from Yahoo
+         *     cash, alerts, scenarios, price_cache, asset_chart_cache,
+         *     analytics_snapshots and settings. Excludes benchmark_rates (refetched from
+         *     its sources) and price_ticks, which is refetched from Yahoo
          *     and is 28 MB of the file - including it would exceed the body limit the
          *     import imposes. __drizzle_migrations is excluded so a restore cannot
          *     claim a migration history it does not have.
@@ -1206,7 +1207,56 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get the latest analytics snapshot per period */
+        /**
+         * Performance, risk, cash and per-asset analytics for one period
+         * @description Computed on request from the history snapshots, trades, cash, interest and the stored CDI/T-bill rates (cached for 30 s). Every amount is in the requested reporting currency; a return in BRL includes what the BRL/USD rate did over the same days. Returns are fractions (0.05 = 5%).
+         */
+        get: {
+            parameters: {
+                query?: {
+                    period?: "1W" | "1M" | "3M" | "YTD" | "1Y" | "ALL";
+                    currency?: "USD" | "BRL";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The report */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AnalyticsReport"];
+                    };
+                };
+                /** @description period is not one of the listed values, or currency is not USD or BRL */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** User preferences stored with the data */
         get: {
             parameters: {
                 query?: never;
@@ -1216,20 +1266,68 @@ export interface paths {
             };
             requestBody?: never;
             responses: {
-                /** @description Snapshots ordered by period */
+                /** @description Every setting, with defaults for those never saved */
                 200: {
                     headers: {
                         [name: string]: unknown;
                     };
                     content: {
-                        "application/json": {
-                            snapshots?: components["schemas"]["AnalyticsSnapshot"][];
-                        };
+                        "application/json": components["schemas"]["Settings"];
                     };
                 };
             };
         };
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/settings/emergency-fund": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set the emergency-fund target
+         * @description The target is kept in the currency it was entered in, so a target in reais stays fixed in reais while its dollar value moves with the rate.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["EmergencyFundSetting"];
+                };
+            };
+            responses: {
+                /** @description The settings after the change */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Settings"];
+                    };
+                };
+                /** @description amount is not a number from 0 to 10^12, or currency is not USD or BRL */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         post?: never;
         delete?: never;
         options?: never;
@@ -1453,6 +1551,15 @@ export interface components {
             time?: string;
             /** @description Realized P/L this sell booked, in the symbol's own currency. Derived by the server from the FIFO walk on every read, not stored: the `trades.profit` column was dropped in migration 0003. Present on sells only, and 0 for a sell with no lot behind it. */
             profit?: number;
+            /** @description The cash entry this trade created when it moved cash, or null when it moved none. That entry cannot be deleted on its own (409); deleting the trade removes it. */
+            cash_entry_id?: string | null;
+            /** @description US$ per R$ on the record's date, fixed once recorded (FU-1) */
+            fx_rate?: number | null;
+            /**
+             * @description Where fx_rate came from, best first; anything but `entered` is upgraded when a better rate arrives
+             * @enum {string|null}
+             */
+            fx_source?: "entered" | "ptax" | "tick" | "snapshot" | "estimate" | "current" | null;
         };
         HistoryPoint: {
             id?: string;
@@ -1480,6 +1587,15 @@ export interface components {
              * @enum {string}
              */
             currency?: "BRL" | "USD";
+            /** @description When the interest entered the books (epoch ms). Analytics date interest by it. A restore keeps it; a backup without it dates the month at its end, never later than the restore. */
+            created_at?: number;
+            /** @description US$ per R$ on the record's date, fixed once recorded (FU-1) */
+            fx_rate?: number | null;
+            /**
+             * @description Where fx_rate came from, best first; anything but `entered` is upgraded when a better rate arrives
+             * @enum {string|null}
+             */
+            fx_source?: "entered" | "ptax" | "tick" | "snapshot" | "estimate" | "current" | null;
         };
         /**
          * @description The application\'s only backup. Every table that cannot be re-derived,
@@ -1510,10 +1626,11 @@ export interface components {
             assetChartCache?: {
                 [key: string]: unknown;
             }[];
-            /** @description Precomputed analytics, so the page is not blank until the daily job. */
+            /** @description Legacy precomputed analytics; nothing writes them any more, kept so older backups import. */
             analyticsSnapshots?: {
                 [key: string]: unknown;
             }[];
+            settings?: components["schemas"]["SettingRow"][];
         };
         /**
          * @description A backup produced by /state/export. Every array present is treated as the
@@ -1540,6 +1657,8 @@ export interface components {
             analyticsSnapshots?: {
                 [key: string]: unknown;
             }[];
+            /** @description Replaced when present; an older backup without it leaves the current settings alone. */
+            settings?: components["schemas"]["SettingRow"][];
             cashReais?: number;
             cashDollars?: number;
             interestReais?: number;
@@ -1653,6 +1772,13 @@ export interface components {
             description?: string;
             /** @description Unix timestamp in milliseconds */
             ts?: number;
+            /** @description US$ per R$ on the record's date, fixed once recorded (FU-1) */
+            fx_rate?: number | null;
+            /**
+             * @description Where fx_rate came from, best first; anything but `entered` is upgraded when a better rate arrives
+             * @enum {string|null}
+             */
+            fx_source?: "entered" | "ptax" | "tick" | "snapshot" | "estimate" | "current" | null;
         };
         CashEntryCreate: {
             /** @enum {string} */
@@ -1675,6 +1801,58 @@ export interface components {
             high?: number;
             low?: number;
             close?: number;
+        };
+        /** @description The dashboard cards with currency handled per FU-1: value = net deposits + market P/L + currency effect, in each currency. Deposits keep the rate of their day; market P/L is each asset in its own currency; the currency effect is what the BRL/USD rate did to money held in the other currency. */
+        MoneySummary: {
+            USD: components["schemas"]["MoneySummaryView"];
+            BRL: components["schemas"]["MoneySummaryView"];
+            /** @description Records with no stored rate, valued at today's rate instead */
+            undatedRecords: number;
+        };
+        MoneySummaryView: {
+            /** @enum {string} */
+            currency: "USD" | "BRL";
+            value: number;
+            netDeposits: number;
+            totalPnl: number;
+            market: {
+                total: number;
+                open: number;
+                realized: number;
+                sales: number;
+                interest: number;
+            };
+            /** @description Market P/L by where it came from; the totals add up to market.total */
+            bySource: components["schemas"]["MarketSource"][];
+            currencyEffect: {
+                total: number;
+                /** @description Reporting-currency units per unit of the other currency */
+                rateNow: number;
+                broughtIn: components["schemas"]["CurrencyEffectPart"];
+                booked: components["schemas"]["CurrencyEffectPart"];
+            };
+            /** @description Zero when the records are consistent */
+            unreconciled: number;
+        };
+        MarketSource: {
+            key: string;
+            label: string;
+            /** @enum {string} */
+            kind: "asset" | "interest";
+            /**
+             * @description The source's own currency
+             * @enum {string}
+             */
+            currency: "USD" | "BRL";
+            open: number;
+            realized: number;
+            total: number;
+        };
+        CurrencyEffectPart: {
+            /** @description Net amount in the other currency */
+            amount: number;
+            avgRate: number | null;
+            effect: number;
         };
         /** @description Totals are in USD. `rows` covers every open position plus the two cash rows; each row says which currency its amounts are in, and `plCurrency` differs from `valueCurrency` for the BRL cash row because interest on a BRL balance is a BRL amount. */
         PortfolioValuation: {
@@ -1735,6 +1913,172 @@ export interface components {
             brlUsdRate: number;
             /** @description Trades with side `sell` — the "from N sales" count */
             salesCount: number;
+            summary: components["schemas"]["MoneySummary"];
+        };
+        EmergencyFundSetting: {
+            amount: number;
+            /** @enum {string} */
+            currency: "USD" | "BRL";
+        };
+        Settings: {
+            emergencyFund: components["schemas"]["EmergencyFundSetting"];
+        };
+        SettingRow: {
+            /** @enum {string} */
+            key: "emergencyFund";
+            /** @description The setting's value, as JSON */
+            value: string;
+            updated_at?: number;
+        };
+        AnalyticsReport: {
+            /** @enum {string} */
+            period: "1W" | "1M" | "3M" | "YTD" | "1Y" | "ALL";
+            /** @enum {string} */
+            currency: "USD" | "BRL";
+            /** @description When the report was computed (epoch ms) */
+            asOf: number;
+            /** @description Why `performance` is null, when it is */
+            unavailableReason: string | null;
+            performance: components["schemas"]["AnalyticsPerformance"] | null;
+            series: components["schemas"]["AnalyticsSeriesPoint"][];
+            rates: {
+                /** @description Date (YYYY-MM-DD) of the latest stored CDI rate */
+                cdiAsOf: string | null;
+                tbillAsOf: string | null;
+            };
+            exposure: components["schemas"]["AnalyticsExposure"];
+            cash: components["schemas"]["AnalyticsCash"];
+            holdings: components["schemas"]["ContributionRow"][];
+        };
+        AnalyticsPerformance: {
+            startTs: number;
+            endTs: number;
+            days: number;
+            /** @description Time-weighted return */
+            twr: number;
+            /** @description Only for periods of at least a year */
+            annualized: number | null;
+            /** @description Money-weighted return (Modified Dietz) */
+            mwr: number | null;
+            pnl: number;
+            pnlBreakdown: {
+                /** @description Everything that is not realized or interest, including currency effects */
+                unrealized: number;
+                realized: number;
+                interest: number;
+            };
+            netDeposits: number;
+            startValue: number;
+            endValue: number;
+            /** @description USD-per-BRL change over the period (positive = the real strengthened) */
+            fxChange: number;
+            benchmarks: {
+                cdi: components["schemas"]["BenchmarkReturn"] | null;
+                tbill: components["schemas"]["BenchmarkReturn"] | null;
+                /** @description Days whose rate was not stored yet and was assumed from the nearest known one */
+                estimatedDays: number;
+            };
+            risk: {
+                observations: number;
+                volatility: number | null;
+                sharpe: number | null;
+                sortino: number | null;
+                /** @description 1–7 (SRRI), from annualized volatility */
+                riskLevel: number | null;
+                maxDrawdown: {
+                    pct: number;
+                    peakTs: number;
+                    troughTs: number;
+                } | null;
+                currentDrawdown: number;
+            };
+        };
+        BenchmarkReturn: {
+            /** @description Return in the benchmark's own currency */
+            native: number;
+            /** @description Return in the reporting currency, including the FX move */
+            reporting: number;
+        };
+        AnalyticsSeriesPoint: {
+            ts: number;
+            portfolio: number;
+            cdi: number | null;
+            tbill: number | null;
+            drawdown: number;
+        };
+        ExposureSlice: {
+            key: string;
+            label: string;
+            value: number;
+            pct: number;
+        };
+        AnalyticsExposure: {
+            total: number;
+            byClass: components["schemas"]["ExposureSlice"][];
+            byCurrency: components["schemas"]["ExposureSlice"][];
+            largest: {
+                symbol: string;
+                pct: number;
+            } | null;
+            effectiveHoldings: number | null;
+            stress: {
+                /** @enum {string} */
+                key: "crypto" | "stocks" | "gold" | "fx";
+                label: string;
+                detail: string;
+                impact: number;
+                pct: number;
+            }[];
+        };
+        AnalyticsCash: {
+            total: number;
+            /** @description BRL balance in the reporting currency */
+            brl: number;
+            usd: number;
+            /** @description BRL balance in reais */
+            brlNative: number;
+            usdNative: number;
+            pctOfPortfolio: number;
+            emergency: {
+                /** @description The target in the reporting currency */
+                target: number;
+                coverage: number;
+                deployable: number;
+                setting: components["schemas"]["EmergencyFundSetting"];
+            };
+            yield: {
+                brlNative: number | null;
+                brlReporting: number | null;
+                usdNative: number | null;
+                usdReporting: number | null;
+                windowDays: number | null;
+            };
+            earned: {
+                /** @enum {string} */
+                currency: "BRL" | "USD";
+                /** @enum {string} */
+                benchmark: "CDI" | "T-bill";
+                balance: number;
+                native: number;
+                currencyMove: number | null;
+                result: number;
+            }[];
+            effect: {
+                weight: number;
+                cashReturn: number;
+                assetsReturn: number;
+                effect: number;
+            } | null;
+        };
+        ContributionRow: {
+            symbol: string;
+            /** @enum {string} */
+            nativeCurrency: "USD" | "BRL";
+            value: number;
+            weight: number;
+            contribution: number;
+            priceEffect: number;
+            fxEffect: number;
         };
         AnalyticsSnapshot: {
             id?: string;

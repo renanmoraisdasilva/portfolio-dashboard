@@ -28,8 +28,10 @@ tags:
     description: Configuration endpoints
   - name: Scenarios
     description: Scenario persistence endpoints
+  - name: Settings
+    description: Preferences stored with the data, and part of the backup
   - name: Analytics
-    description: Analytics snapshot endpoints
+    description: Performance, risk, cash and holdings analytics
   - name: Portfolio
     description: Server-computed portfolio values
 paths:
@@ -40,8 +42,9 @@ paths:
       description: |
         The application\'s only backup. Carries every table that cannot be
         re-derived: trades, portfolio_snapshots (including brlusd_rate), interest,
-        cash, alerts, scenarios, price_cache, asset_chart_cache and
-        analytics_snapshots. Excludes price_ticks, which is refetched from Yahoo
+        cash, alerts, scenarios, price_cache, asset_chart_cache,
+        analytics_snapshots and settings. Excludes benchmark_rates (refetched from
+        its sources) and price_ticks, which is refetched from Yahoo
         and is 28 MB of the file - including it would exceed the body limit the
         import imposes. __drizzle_migrations is excluded so a restore cannot
         claim a migration history it does not have.
@@ -684,19 +687,67 @@ paths:
   /analytics:
     get:
       tags: [Analytics]
-      summary: Get the latest analytics snapshot per period
+      summary: Performance, risk, cash and per-asset analytics for one period
+      description: >
+        Computed on request from the history snapshots, trades, cash, interest
+        and the stored CDI/T-bill rates (cached for 30 s). Every amount is in
+        the requested reporting currency; a return in BRL includes what the
+        BRL/USD rate did over the same days. Returns are fractions (0.05 = 5%).
+      parameters:
+        - name: period
+          in: query
+          schema:
+            type: string
+            enum: [1W, 1M, 3M, YTD, 1Y, ALL]
+            default: ALL
+        - name: currency
+          in: query
+          schema:
+            type: string
+            enum: [USD, BRL]
+            default: USD
       responses:
         '200':
-          description: Snapshots ordered by period
+          description: The report
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  snapshots:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/AnalyticsSnapshot'
+                $ref: '#/components/schemas/AnalyticsReport'
+        '400':
+          description: period is not one of the listed values, or currency is not USD or BRL
+  /settings:
+    get:
+      tags: [Settings]
+      summary: User preferences stored with the data
+      responses:
+        '200':
+          description: Every setting, with defaults for those never saved
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+  /settings/emergency-fund:
+    put:
+      tags: [Settings]
+      summary: Set the emergency-fund target
+      description: >
+        The target is kept in the currency it was entered in, so a target in
+        reais stays fixed in reais while its dollar value moves with the rate.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmergencyFundSetting'
+      responses:
+        '200':
+          description: The settings after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Settings'
+        '400':
+          description: amount is not a number from 0 to 10^12, or currency is not USD or BRL
   /portfolio/valuation:
     get:
       tags: [Portfolio]
@@ -818,6 +869,22 @@ components:
             by the server from the FIFO walk on every read, not stored: the
             `trades.profit` column was dropped in migration 0003. Present on
             sells only, and 0 for a sell with no lot behind it.
+        cash_entry_id:
+          type: string
+          nullable: true
+          description: >-
+            The cash entry this trade created when it moved cash, or null when it
+            moved none. That entry cannot be deleted on its own (409); deleting the
+            trade removes it.
+        fx_rate:
+          type: number
+          nullable: true
+          description: US$ per R$ on the record's date, fixed once recorded (FU-1)
+        fx_source:
+          type: string
+          nullable: true
+          enum: [entered, ptax, tick, snapshot, estimate, current, null]
+          description: Where fx_rate came from, best first; anything but `entered` is upgraded when a better rate arrives
     HistoryPoint:
       type: object
       properties:
@@ -863,6 +930,20 @@ components:
           type: string
           enum: [BRL, USD]
           description: Which ledger the row belongs to; present when both are listed at once
+        created_at:
+          type: integer
+          description: >
+            When the interest entered the books (epoch ms). Analytics date interest by it. A restore keeps it;
+            a backup without it dates the month at its end, never later than the restore.
+        fx_rate:
+          type: number
+          nullable: true
+          description: US$ per R$ on the record's date, fixed once recorded (FU-1)
+        fx_source:
+          type: string
+          nullable: true
+          enum: [entered, ptax, tick, snapshot, estimate, current, null]
+          description: Where fx_rate came from, best first; anything but `entered` is upgraded when a better rate arrives
     StateExport:
       type: object
       description: |
@@ -927,7 +1008,11 @@ components:
           items:
             type: object
             additionalProperties: true
-          description: Precomputed analytics, so the page is not blank until the daily job.
+          description: Legacy precomputed analytics; nothing writes them any more, kept so older backups import.
+        settings:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettingRow'
     StateImportPayload:
       type: object
       description: |
@@ -981,6 +1066,11 @@ components:
           items:
             type: object
             additionalProperties: true
+        settings:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettingRow'
+          description: Replaced when present; an older backup without it leaves the current settings alone.
         cashReais:
           type: number
         cashDollars:
@@ -1186,6 +1276,15 @@ components:
         ts:
           type: integer
           description: Unix timestamp in milliseconds
+        fx_rate:
+          type: number
+          nullable: true
+          description: US$ per R$ on the record's date, fixed once recorded (FU-1)
+        fx_source:
+          type: string
+          nullable: true
+          enum: [entered, ptax, tick, snapshot, estimate, current, null]
+          description: Where fx_rate came from, best first; anything but `entered` is upgraded when a better rate arrives
     CashEntryCreate:
       type: object
       required: [currency, amount]
@@ -1223,6 +1322,103 @@ components:
           type: number
         close:
           type: number
+    MoneySummary:
+      type: object
+      description: >
+        The dashboard cards with currency handled per FU-1: value = net deposits +
+        market P/L + currency effect, in each currency. Deposits keep the rate of
+        their day; market P/L is each asset in its own currency; the currency effect
+        is what the BRL/USD rate did to money held in the other currency.
+      required: [USD, BRL, undatedRecords]
+      properties:
+        USD:
+          $ref: '#/components/schemas/MoneySummaryView'
+        BRL:
+          $ref: '#/components/schemas/MoneySummaryView'
+        undatedRecords:
+          type: integer
+          description: Records with no stored rate, valued at today's rate instead
+    MoneySummaryView:
+      type: object
+      required: [currency, value, netDeposits, totalPnl, market, bySource, currencyEffect, unreconciled]
+      properties:
+        currency:
+          type: string
+          enum: [USD, BRL]
+        value:
+          type: number
+        netDeposits:
+          type: number
+        totalPnl:
+          type: number
+        market:
+          type: object
+          required: [total, open, realized, sales, interest]
+          properties:
+            total:
+              type: number
+            open:
+              type: number
+            realized:
+              type: number
+            sales:
+              type: number
+            interest:
+              type: number
+        bySource:
+          type: array
+          description: Market P/L by where it came from; the totals add up to market.total
+          items:
+            $ref: '#/components/schemas/MarketSource'
+        currencyEffect:
+          type: object
+          required: [total, rateNow, broughtIn, booked]
+          properties:
+            total:
+              type: number
+            rateNow:
+              type: number
+              description: Reporting-currency units per unit of the other currency
+            broughtIn:
+              $ref: '#/components/schemas/CurrencyEffectPart'
+            booked:
+              $ref: '#/components/schemas/CurrencyEffectPart'
+        unreconciled:
+          type: number
+          description: Zero when the records are consistent
+    MarketSource:
+      type: object
+      required: [key, label, kind, currency, open, realized, total]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        kind:
+          type: string
+          enum: [asset, interest]
+        currency:
+          type: string
+          enum: [USD, BRL]
+          description: The source's own currency
+        open:
+          type: number
+        realized:
+          type: number
+        total:
+          type: number
+    CurrencyEffectPart:
+      type: object
+      required: [amount, avgRate, effect]
+      properties:
+        amount:
+          type: number
+          description: Net amount in the other currency
+        avgRate:
+          type: number
+          nullable: true
+        effect:
+          type: number
     PortfolioValuation:
       type: object
       description: >
@@ -1245,6 +1441,7 @@ components:
         - plByAsset
         - brlUsdRate
         - salesCount
+        - summary
       properties:
         lots:
           type: object
@@ -1348,6 +1545,370 @@ components:
         salesCount:
           type: integer
           description: Trades with side `sell` — the "from N sales" count
+        summary:
+          $ref: '#/components/schemas/MoneySummary'
+    EmergencyFundSetting:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: number
+          minimum: 0
+        currency:
+          type: string
+          enum: [USD, BRL]
+    Settings:
+      type: object
+      required: [emergencyFund]
+      properties:
+        emergencyFund:
+          $ref: '#/components/schemas/EmergencyFundSetting'
+    SettingRow:
+      type: object
+      required: [key, value]
+      properties:
+        key:
+          type: string
+          enum: [emergencyFund]
+        value:
+          type: string
+          description: The setting's value, as JSON
+        updated_at:
+          type: integer
+    AnalyticsReport:
+      type: object
+      required: [period, currency, asOf, unavailableReason, performance, series, rates, exposure, cash, holdings]
+      properties:
+        period:
+          type: string
+          enum: [1W, 1M, 3M, YTD, 1Y, ALL]
+        currency:
+          type: string
+          enum: [USD, BRL]
+        asOf:
+          type: integer
+          description: When the report was computed (epoch ms)
+        unavailableReason:
+          type: string
+          nullable: true
+          description: Why `performance` is null, when it is
+        performance:
+          allOf:
+            - $ref: '#/components/schemas/AnalyticsPerformance'
+          nullable: true
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/AnalyticsSeriesPoint'
+        rates:
+          type: object
+          required: [cdiAsOf, tbillAsOf]
+          properties:
+            cdiAsOf:
+              type: string
+              nullable: true
+              description: Date (YYYY-MM-DD) of the latest stored CDI rate
+            tbillAsOf:
+              type: string
+              nullable: true
+        exposure:
+          $ref: '#/components/schemas/AnalyticsExposure'
+        cash:
+          $ref: '#/components/schemas/AnalyticsCash'
+        holdings:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContributionRow'
+    AnalyticsPerformance:
+      type: object
+      required:
+        [
+          startTs,
+          endTs,
+          days,
+          twr,
+          annualized,
+          mwr,
+          pnl,
+          pnlBreakdown,
+          netDeposits,
+          startValue,
+          endValue,
+          fxChange,
+          benchmarks,
+          risk,
+        ]
+      properties:
+        startTs:
+          type: integer
+        endTs:
+          type: integer
+        days:
+          type: number
+        twr:
+          type: number
+          description: Time-weighted return
+        annualized:
+          type: number
+          nullable: true
+          description: Only for periods of at least a year
+        mwr:
+          type: number
+          nullable: true
+          description: Money-weighted return (Modified Dietz)
+        pnl:
+          type: number
+        pnlBreakdown:
+          type: object
+          required: [unrealized, realized, interest]
+          properties:
+            unrealized:
+              type: number
+              description: Everything that is not realized or interest, including currency effects
+            realized:
+              type: number
+            interest:
+              type: number
+        netDeposits:
+          type: number
+        startValue:
+          type: number
+        endValue:
+          type: number
+        fxChange:
+          type: number
+          description: USD-per-BRL change over the period (positive = the real strengthened)
+        benchmarks:
+          type: object
+          required: [cdi, tbill, estimatedDays]
+          properties:
+            cdi:
+              allOf:
+                - $ref: '#/components/schemas/BenchmarkReturn'
+              nullable: true
+            tbill:
+              allOf:
+                - $ref: '#/components/schemas/BenchmarkReturn'
+              nullable: true
+            estimatedDays:
+              type: integer
+              description: Days whose rate was not stored yet and was assumed from the nearest known one
+        risk:
+          type: object
+          required: [observations, volatility, sharpe, sortino, riskLevel, maxDrawdown, currentDrawdown]
+          properties:
+            observations:
+              type: integer
+            volatility:
+              type: number
+              nullable: true
+            sharpe:
+              type: number
+              nullable: true
+            sortino:
+              type: number
+              nullable: true
+            riskLevel:
+              type: integer
+              nullable: true
+              description: 1–7 (SRRI), from annualized volatility
+            maxDrawdown:
+              type: object
+              nullable: true
+              required: [pct, peakTs, troughTs]
+              properties:
+                pct:
+                  type: number
+                peakTs:
+                  type: integer
+                troughTs:
+                  type: integer
+            currentDrawdown:
+              type: number
+    BenchmarkReturn:
+      type: object
+      required: [native, reporting]
+      properties:
+        native:
+          type: number
+          description: Return in the benchmark's own currency
+        reporting:
+          type: number
+          description: Return in the reporting currency, including the FX move
+    AnalyticsSeriesPoint:
+      type: object
+      required: [ts, portfolio, cdi, tbill, drawdown]
+      properties:
+        ts:
+          type: integer
+        portfolio:
+          type: number
+        cdi:
+          type: number
+          nullable: true
+        tbill:
+          type: number
+          nullable: true
+        drawdown:
+          type: number
+    ExposureSlice:
+      type: object
+      required: [key, label, value, pct]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        value:
+          type: number
+        pct:
+          type: number
+    AnalyticsExposure:
+      type: object
+      required: [total, byClass, byCurrency, largest, effectiveHoldings, stress]
+      properties:
+        total:
+          type: number
+        byClass:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExposureSlice'
+        byCurrency:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExposureSlice'
+        largest:
+          type: object
+          nullable: true
+          required: [symbol, pct]
+          properties:
+            symbol:
+              type: string
+            pct:
+              type: number
+        effectiveHoldings:
+          type: number
+          nullable: true
+        stress:
+          type: array
+          items:
+            type: object
+            required: [key, label, detail, impact, pct]
+            properties:
+              key:
+                type: string
+                enum: [crypto, stocks, gold, fx]
+              label:
+                type: string
+              detail:
+                type: string
+              impact:
+                type: number
+              pct:
+                type: number
+    AnalyticsCash:
+      type: object
+      required: [total, brl, usd, brlNative, usdNative, pctOfPortfolio, emergency, yield, earned, effect]
+      properties:
+        total:
+          type: number
+        brl:
+          type: number
+          description: BRL balance in the reporting currency
+        usd:
+          type: number
+        brlNative:
+          type: number
+          description: BRL balance in reais
+        usdNative:
+          type: number
+        pctOfPortfolio:
+          type: number
+        emergency:
+          type: object
+          required: [target, coverage, deployable, setting]
+          properties:
+            target:
+              type: number
+              description: The target in the reporting currency
+            coverage:
+              type: number
+            deployable:
+              type: number
+            setting:
+              $ref: '#/components/schemas/EmergencyFundSetting'
+        yield:
+          type: object
+          required: [brlNative, brlReporting, usdNative, usdReporting, windowDays]
+          properties:
+            brlNative:
+              type: number
+              nullable: true
+            brlReporting:
+              type: number
+              nullable: true
+            usdNative:
+              type: number
+              nullable: true
+            usdReporting:
+              type: number
+              nullable: true
+            windowDays:
+              type: number
+              nullable: true
+        earned:
+          type: array
+          items:
+            type: object
+            required: [currency, benchmark, balance, native, currencyMove, result]
+            properties:
+              currency:
+                type: string
+                enum: [BRL, USD]
+              benchmark:
+                type: string
+                enum: [CDI, T-bill]
+              balance:
+                type: number
+              native:
+                type: number
+              currencyMove:
+                type: number
+                nullable: true
+              result:
+                type: number
+        effect:
+          type: object
+          nullable: true
+          required: [weight, cashReturn, assetsReturn, effect]
+          properties:
+            weight:
+              type: number
+            cashReturn:
+              type: number
+            assetsReturn:
+              type: number
+            effect:
+              type: number
+    ContributionRow:
+      type: object
+      required: [symbol, nativeCurrency, value, weight, contribution, priceEffect, fxEffect]
+      properties:
+        symbol:
+          type: string
+        nativeCurrency:
+          type: string
+          enum: [USD, BRL]
+        value:
+          type: number
+        weight:
+          type: number
+        contribution:
+          type: number
+        priceEffect:
+          type: number
+        fxEffect:
+          type: number
     AnalyticsSnapshot:
       type: object
       properties:
