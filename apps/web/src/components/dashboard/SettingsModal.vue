@@ -1,155 +1,157 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { useDashboardStore } from '../../stores/dashboard';
 import { useToast } from '../../composables/useToast';
+import { dayText, formatQty, tableMoney, tableSigned } from '../../composables/useDisplayComputeds';
+import ConfirmDialog from '../ui/ConfirmDialog.vue';
+import UiDialog from '../ui/UiDialog.vue';
 
+/**
+ * The shell's dialogs: settings and tools (export, restore, test notification),
+ * and the delete-trade confirmation. Mounted by `App.vue`, so they work on every
+ * page; their styles are global (`components.css`) for the same reason.
+ */
 const store = useDashboardStore();
 const { show } = useToast();
 
+// ---- Test notification ----
+const DEFAULT_MESSAGE = 'Test notification from portfolio-dashboard';
+const notifyOpen = ref(false);
+const notifyMessage = ref(DEFAULT_MESSAGE);
 const notifyBusy = ref(false);
 
-async function testNotify(): Promise<void> {
-  notifyBusy.value = true;
-  const message =
-    window.prompt('Enter test notification message (leave blank for default)') || 'Test notification from portfolio-dashboard';
-  const error = await store.testNotify(message);
-  show(error ?? 'Notification sent successfully', error ? 'error' : 'success');
-  notifyBusy.value = false;
+function openNotify(): void {
+  notifyMessage.value = DEFAULT_MESSAGE;
+  notifyOpen.value = true;
 }
 
+async function sendNotify(): Promise<void> {
+  notifyBusy.value = true;
+  const error = await store.testNotify(notifyMessage.value.trim() || DEFAULT_MESSAGE);
+  notifyBusy.value = false;
+  notifyOpen.value = false;
+  show(error ?? 'Notification sent successfully', error ? 'error' : 'success');
+}
+
+// ---- Export ----
 async function exportBackup(): Promise<void> {
   const warning = await store.exportData();
   if (warning) show(warning, 'error', 15000);
 }
 
-async function onImportFile(event: Event): Promise<void> {
+// ---- Restore ----
+const fileInput = ref<HTMLInputElement | null>(null);
+const pendingFile = ref<File | null>(null);
+
+function onImportFile(event: Event): void {
   const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  if (!file) return;
-  const confirmed = window.confirm(
-    `Restore from "${file.name}"?\n\nEvery trade, snapshot, interest month, cash entry, alert and scenario is replaced by the file's contents. Anything not in the file is removed. This cannot be undone.`,
-  );
-  if (!confirmed) {
-    input.value = '';
-    return;
-  }
-  const message = await store.importData(file);
-  if (message) {
-    show(message, 'error', Math.min(20000, 4000 + message.length * 60));
-  } else {
-    show('Data restored from backup', 'success');
-  }
+  pendingFile.value = input.files?.[0] ?? null;
+  // Cleared now, so choosing the same file again (after a failure, or a cancel) fires `change` again.
   input.value = '';
 }
+
+async function restore(): Promise<void> {
+  const file = pendingFile.value;
+  pendingFile.value = null;
+  if (!file) return;
+  const message = await store.importData(file);
+  if (message) show(message, 'error', Math.min(20000, 4000 + message.length * 60));
+  else show('Data restored from backup', 'success');
+}
+
+// ---- Delete trade ----
+const pendingTrade = computed(() => {
+  const index = store.deleteTradeIndex;
+  if (index === null) return null;
+  const trade = store.trades[index];
+  if (!trade) return null;
+  const currency = store.isBRLAsset(trade.symbol) ? 'BRL' : 'USD';
+  const entry = trade.cashEntryId ? store.cashEntries.find((e) => e.id === trade.cashEntryId) : undefined;
+  const ms = new Date(trade.time).getTime();
+  const details: Array<[string, string]> = [
+    ['Date', `${dayText(ms)}, ${new Date(ms).toTimeString().slice(0, 5)}`],
+    ['Price', trade.price != null ? tableMoney(trade.price, currency) : '—'],
+    ['Total', trade.price != null ? tableMoney(trade.qty * trade.price, currency) : '—'],
+  ];
+  if (entry?.amount != null)
+    details.push(['Cash balance change', tableSigned(-entry.amount, entry.currency === 'BRL' ? 'BRL' : 'USD')]);
+  const what = `${trade.side === 'buy' ? 'purchase' : 'sale'} of ${formatQty(trade.qty)} ${trade.symbol}`;
+  return {
+    message: trade.cashEntryId
+      ? `The ${what} and the cash entry it created are removed. This cannot be undone.`
+      : `The ${what} is removed from your history. This cannot be undone.`,
+    details,
+  };
+});
 
 async function confirmDelete(): Promise<void> {
   const message = await store.confirmDeleteTrade();
   if (message) show(message, 'error', 8000);
+  else show('Trade deleted');
 }
 </script>
 
 <template>
-  <div v-if="store.settingsOpen" class="modal">
-    <div class="modal-content settings-content">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px">
-        <h2 style="margin: 0; font-size: 17px">⚙ Settings &amp; Tools</h2>
-        <button class="modal-close" title="Close" @click="store.settingsOpen = false">✕</button>
+  <UiDialog :open="store.settingsOpen" title="Settings & tools" icon="gear" tone="info" @close="store.settingsOpen = false">
+    <p class="ui-dialog-text">Back up or restore your data, and check that notifications reach your phone.</p>
+    <div class="ui-tool">
+      <div>
+        <div class="ui-tool-title">Export a backup</div>
+        <div class="ui-tool-sub">Everything, as a JSON file: trades, history, interest, cash, alerts, scenarios</div>
       </div>
-
-      <div style="display: grid; gap: 10px">
-        <div class="tool-row">
-          <div>
-            <div class="tool-title">📤 Export JSON</div>
-            <div class="tool-sub">Back up everything: trades, history, interest, cash, alerts, scenarios, prices and charts</div>
-          </div>
-          <button class="btn tool-action" @click="exportBackup">Export</button>
-        </div>
-
-        <div class="tool-row tool-row-top">
-          <div style="flex: 1; min-width: 0">
-            <div class="tool-title">📥 Import JSON</div>
-            <div class="tool-sub">
-              Restore from a backup. Replaces every table the file contains - anything not in the file is removed.
-            </div>
-          </div>
-          <label class="btn tool-action">
-            Import
-            <input type="file" accept="application/json" style="display: none" @change="onImportFile" />
-          </label>
-        </div>
-
-        <div class="tool-row">
-          <div>
-            <div class="tool-title">🔔 Test Notify</div>
-            <div class="tool-sub">Send a test alert via ntfy</div>
-          </div>
-          <button class="btn tool-action" :disabled="notifyBusy" @click="testNotify">
-            {{ notifyBusy ? 'Sending...' : 'Send' }}
-          </button>
-        </div>
-      </div>
+      <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="exportBackup">Export</button>
     </div>
-  </div>
-
-  <div v-if="store.deleteTradeIndex !== null" class="modal">
-    <div class="modal-content">
-      <h2>Delete trade?</h2>
-      <p>This will remove this trade from your history. This cannot be undone.</p>
-      <div class="confirm-actions">
-        <button class="confirm-delete" @click="confirmDelete">Delete</button>
-        <button @click="store.deleteTradeIndex = null">Cancel</button>
+    <div class="ui-tool">
+      <div>
+        <div class="ui-tool-title">Restore from a backup</div>
+        <div class="ui-tool-sub">Replaces your data with the file's; anything not in it is removed</div>
       </div>
+      <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="fileInput?.click()">Choose file…</button>
+      <input ref="fileInput" type="file" accept="application/json" hidden @change="onImportFile" />
     </div>
-  </div>
+    <div class="ui-tool">
+      <div>
+        <div class="ui-tool-title">Test notification</div>
+        <div class="ui-tool-sub">Sends a message to your ntfy topic</div>
+      </div>
+      <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="openNotify">Send…</button>
+    </div>
+    <template #actions>
+      <button type="button" class="ui-btn ui-btn-secondary" @click="store.settingsOpen = false">Done</button>
+    </template>
+  </UiDialog>
+
+  <ConfirmDialog
+    :open="pendingFile !== null"
+    icon="restore"
+    :title="`Restore from “${pendingFile?.name ?? ''}”?`"
+    message="Every trade, snapshot, interest month, cash entry, alert and scenario is replaced by the file's contents. Anything not in the file is removed. This cannot be undone."
+    confirm-label="Replace my data"
+    @confirm="restore"
+    @cancel="pendingFile = null"
+  />
+
+  <UiDialog :open="notifyOpen" title="Send a test notification" icon="send" tone="info" @close="notifyOpen = false">
+    <p class="ui-dialog-text">Check that alerts reach your phone.</p>
+    <div class="ui-field" style="margin-top: 12px">
+      <label for="notify-message" class="ui-label">Message</label>
+      <input id="notify-message" v-model="notifyMessage" class="ui-input" data-autofocus @keydown.enter="sendNotify" />
+    </div>
+    <template #actions>
+      <button type="button" class="ui-btn ui-btn-secondary" @click="notifyOpen = false">Cancel</button>
+      <button type="button" class="ui-btn ui-btn-primary" :disabled="notifyBusy" @click="sendNotify">
+        {{ notifyBusy ? 'Sending…' : 'Send' }}
+      </button>
+    </template>
+  </UiDialog>
+
+  <ConfirmDialog
+    :open="pendingTrade !== null"
+    title="Delete this trade?"
+    :message="pendingTrade?.message ?? ''"
+    :details="pendingTrade?.details ?? []"
+    confirm-label="Delete trade"
+    @confirm="confirmDelete"
+    @cancel="store.deleteTradeIndex = null"
+  />
 </template>
-
-<style scoped>
-.settings-content {
-  text-align: left;
-  width: min(480px, calc(100vw - 32px));
-  max-height: 85vh;
-  overflow-y: auto;
-}
-.modal-close {
-  background: none;
-  border: none;
-  color: var(--text-muted);
-  font-size: 20px;
-  cursor: pointer;
-  padding: 2px 8px;
-  line-height: 1;
-}
-.tool-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 14px;
-  background: var(--bg-tertiary);
-  border-radius: 8px;
-  border: 1px solid var(--border);
-}
-.tool-row-top {
-  align-items: flex-start;
-}
-.tool-title {
-  font-weight: 600;
-  font-size: 14px;
-}
-.tool-sub {
-  color: var(--text-muted);
-  font-size: 12px;
-  margin-top: 3px;
-}
-.tool-action {
-  margin: 0;
-  flex-shrink: 0;
-}
-.confirm-actions button {
-  margin: 8px 10px 0 10px;
-  min-width: 90px;
-}
-.confirm-delete {
-  background: #ef4444;
-}
-</style>

@@ -1,39 +1,30 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue';
+import { computed, ref, useId } from 'vue';
 import { useDashboardStore, type Side } from '../../stores/dashboard';
 import { useToast } from '../../composables/useToast';
+import ConfirmDialog from '../ui/ConfirmDialog.vue';
 
 const store = useDashboardStore();
 const { show } = useToast();
+const id = useId();
 
-const priceLabel = computed(() => (store.isBRLAsset(store.formSymbol) ? 'Price (R$)' : 'Price (USD)'));
-const totalPlaceholder = computed(() => (store.formCashSource === 'USD' ? 'enter total in USD' : 'enter total in BRL'));
+/** The price is in the asset's currency; the total is in the currency of the cash that pays (or receives). */
+const priceCcy = computed(() => (store.isBRLAsset(store.formSymbol) ? 'R$' : 'US$'));
+const totalCcy = computed(() => (store.formCashSource === 'BRL' ? 'R$' : 'US$'));
+const selling = computed(() => store.formSide === 'sell');
 const cashSourceHint = computed(() =>
   store.formCashSources.length > 1
-    ? `${store.formSymbol} can be paid from either balance`
+    ? `${store.formSymbol} can settle against either balance`
     : `${store.formSymbol} trades in ${store.formCashSource}`,
 );
-const availableUsd = computed(() => store.usd(store.cashDollars));
-const availableBrl = computed(() => store.brl(store.cashReais));
-
-function step(field: 'qty' | 'price', delta: number): void {
-  if (field === 'qty') {
-    store.setQty(String(Math.round(((parseFloat(store.qtyInput) || 0) + delta) * 1e4) / 1e4));
-    return;
-  }
-  store.setPrice(String(+Math.max(0, (parseFloat(store.priceInput) || 0) + delta).toFixed(2)));
-}
+const assetName = (symbol: string): string => store.symbolDetails[symbol]?.name ?? '';
 
 const zeroAmount = computed(() => (store.formCashSource === 'BRL' ? 'R$ 0' : '$0'));
 const zeroSaleOpen = ref(false);
-const zeroSaleCancel = ref<HTMLButtonElement | null>(null);
 
 async function submit(): Promise<void> {
   if (store.isZeroPriceSale()) {
     zeroSaleOpen.value = true;
-    // Cancel is focused, so pressing Enter cannot confirm this by accident.
-    await nextTick();
-    zeroSaleCancel.value?.focus();
     return;
   }
   await recordTrade();
@@ -53,188 +44,162 @@ async function recordTrade(): Promise<void> {
 function setSide(side: Side): void {
   store.setFormSide(side);
 }
+
+function pickAsset(symbol: string): void {
+  store.formSymbol = symbol;
+  store.syncPriceToSymbol();
+}
 </script>
 
 <template>
-  <div class="trade-grid">
-    <div class="trade-left">
-      <div class="row">
-        <div class="col-side">
-          <label class="small">Side</label>
-          <div class="side-seg" style="display: flex; gap: 8px; align-items: center">
-            <button class="chip" :class="{ active: store.formSide === 'buy' }" type="button" @click="setSide('buy')">Buy</button>
-            <button class="chip" :class="{ active: store.formSide === 'sell' }" type="button" @click="setSide('sell')">
+  <section class="db-card">
+    <header class="db-card-head">
+      <h2 class="db-card-title">Add trade</h2>
+    </header>
+    <div class="db-card-body db-form trade-grid">
+      <div class="db-cols cols-side">
+        <div class="ui-field">
+          <span :id="`${id}-side`" class="ui-label">Side</span>
+          <div class="ui-seg buy-sell" role="group" :aria-labelledby="`${id}-side`">
+            <button type="button" class="buy" :class="{ on: !selling }" :aria-pressed="!selling" @click="setSide('buy')">
+              Buy
+            </button>
+            <button type="button" class="sell" :class="{ on: selling }" :aria-pressed="selling" @click="setSide('sell')">
               Sell
             </button>
           </div>
         </div>
-
-        <div class="col-asset">
-          <label class="small">Asset</label>
+        <div class="ui-field">
+          <label :for="`${id}-asset`" class="ui-label">Asset</label>
           <select
-            style="width: 100%"
+            :id="`${id}-asset`"
+            class="ui-select"
             :value="store.formSymbol"
-            @change="
-              store.formSymbol = ($event.target as HTMLSelectElement).value;
-              store.syncPriceToSymbol();
-            "
+            @change="pickAsset(($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="s in store.symbolList" :key="s" :value="s">{{ s }}</option>
+            <option v-for="s in store.symbolList" :key="s" :value="s">
+              {{ assetName(s) ? `${s} · ${assetName(s)}` : s }}
+            </option>
           </select>
         </div>
+      </div>
 
-        <div style="flex: 1">
-          <label class="small">Quantity</label>
-          <div class="stepper">
-            <button type="button" @click="step('qty', -1)">−</button>
-            <input
-              class="sim-input"
-              type="number"
-              placeholder="0.0000"
-              min="0"
-              step="any"
-              :value="store.qtyInput"
-              @input="store.setQty(($event.target as HTMLInputElement).value)"
-            />
-            <button type="button" @click="step('qty', 1)">+</button>
-          </div>
+      <div class="db-cols cols-3">
+        <div class="ui-field">
+          <label :for="`${id}-qty`" class="ui-label">Quantity</label>
+          <input
+            :id="`${id}-qty`"
+            class="ui-input num"
+            type="number"
+            inputmode="decimal"
+            placeholder="0.0000"
+            min="0"
+            step="any"
+            :value="store.qtyInput"
+            @input="store.setQty(($event.target as HTMLInputElement).value)"
+          />
         </div>
-
-        <div style="flex: 1">
-          <label class="small">{{ priceLabel }}</label>
-          <div class="stepper">
-            <button type="button" @click="step('price', -1)">−</button>
+        <div class="ui-field">
+          <label :for="`${id}-price`" class="ui-label">Price</label>
+          <div class="ui-affix">
+            <span>{{ priceCcy }}</span>
             <input
-              class="sim-input"
+              :id="`${id}-price`"
+              class="ui-input num"
               type="number"
+              inputmode="decimal"
               placeholder="0.00"
               min="0"
               step="any"
               :value="store.priceInput"
               @input="store.setPrice(($event.target as HTMLInputElement).value)"
             />
-            <button type="button" @click="step('price', 1)">+</button>
           </div>
         </div>
-
-        <div style="flex: 1">
-          <label class="small">Date</label>
+        <div class="ui-field">
+          <label :for="`${id}-date`" class="ui-label">Date</label>
           <input
-            class="sim-input"
+            :id="`${id}-date`"
+            class="ui-input"
             type="date"
-            style="width: 100%"
             :value="store.tradeDate"
             @change="store.setTradeDate(($event.target as HTMLInputElement).value)"
           />
         </div>
       </div>
 
-      <div class="row inline-row">
-        <div class="trade-slider-wrap">
-          <div class="trade-details">
-            <div class="slider-row">
-              <input
-                class="sim-slider"
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                :value="store.qtyPct"
-                :style="{
-                  background: `linear-gradient(90deg,#7c3aed ${store.qtyPct}%, rgba(255,255,255,0.06) ${store.qtyPct}%)`,
-                }"
-                @input="store.setQtyPct(Number(($event.target as HTMLInputElement).value) || 0)"
-              />
-              <div class="small">{{ store.qtyPct }}%</div>
-              <button class="btn small" type="button" @click="store.setQtyPct(100)">Max</button>
-            </div>
-          </div>
+      <div class="ui-field">
+        <label :for="`${id}-total`" class="ui-label">Total</label>
+        <div class="ui-affix">
+          <span>{{ totalCcy }}</span>
+          <input
+            :id="`${id}-total`"
+            class="ui-input num"
+            type="text"
+            inputmode="decimal"
+            placeholder="0.00"
+            :value="store.totalInput"
+            @input="store.setTotal(($event.target as HTMLInputElement).value)"
+            @change="store.formatTotal()"
+          />
         </div>
-        <div class="trade-total-wrap">
-          <div class="total-row">
-            <label class="small">TOTAL</label>
-            <input
-              class="sim-input"
-              type="text"
-              :placeholder="totalPlaceholder"
-              :value="store.totalInput"
-              @input="store.setTotal(($event.target as HTMLInputElement).value)"
-              @change="store.formatTotal()"
-            />
-          </div>
-          <button class="btn btn-primary trade-add-btn" @click="submit">Add Trade</button>
-        </div>
+        <p class="ui-help">Fill any two of quantity, price and total; the third is calculated.</p>
       </div>
-    </div>
 
-    <div class="trade-right">
-      <div>
-        <label class="small">Cash Source</label>
-        <div style="display: flex; gap: 8px; margin-top: 6px">
-          <button
-            class="chip"
-            :class="{ active: store.formCashSource === 'USD' }"
-            type="button"
-            :disabled="!store.formCashSources.includes('USD')"
-            :title="cashSourceHint"
-            @click="store.setCashSource('USD')"
-          >
-            USD
-          </button>
-          <button
-            class="chip"
-            :class="{ active: store.formCashSource === 'BRL' }"
-            type="button"
-            :disabled="!store.formCashSources.includes('BRL')"
-            :title="cashSourceHint"
-            @click="store.setCashSource('BRL')"
-          >
-            BRL
-          </button>
+      <div class="ui-field">
+        <label :for="`${id}-pct`" class="ui-label">{{ selling ? 'Share of holding' : 'Share of available cash' }}</label>
+        <div class="db-slider">
+          <input
+            :id="`${id}-pct`"
+            class="ui-range"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            :value="store.qtyPct"
+            @input="store.setQtyPct(Number(($event.target as HTMLInputElement).value) || 0)"
+          />
+          <span class="db-slider-value num">{{ store.qtyPct }}%</span>
+          <button class="ui-btn ui-btn-secondary ui-btn-sm" type="button" @click="store.setQtyPct(100)">Max</button>
         </div>
       </div>
 
-      <div>
-        <label class="small" style="margin-top: 16px">Available Cash</label>
-        <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px">
-          <div class="available-row">
-            <span>USD</span><b>{{ availableUsd }}</b>
-          </div>
-          <div class="available-row">
-            <span>BRL</span><b>{{ availableBrl }}</b>
+      <div class="db-cols cols-pay">
+        <div class="ui-field">
+          <span :id="`${id}-cash`" class="ui-label">{{ selling ? 'Receive into' : 'Pay from' }}</span>
+          <div class="ui-seg" role="group" :aria-labelledby="`${id}-cash`">
+            <button
+              v-for="c in ['USD', 'BRL'] as const"
+              :key="c"
+              type="button"
+              :class="{ on: store.formCashSource === c }"
+              :aria-pressed="store.formCashSource === c"
+              :disabled="!store.formCashSources.includes(c)"
+              :title="cashSourceHint"
+              @click="store.setCashSource(c)"
+            >
+              {{ c === 'USD' ? 'US$ cash' : 'R$ cash' }}
+            </button>
           </div>
         </div>
+        <dl class="db-avail num">
+          <dt>{{ selling ? 'Balance' : 'Available' }} US$</dt>
+          <dd>{{ store.usd(store.cashDollars) }}</dd>
+          <dt>{{ selling ? 'Balance' : 'Available' }} R$</dt>
+          <dd>{{ store.brl(store.cashReais) }}</dd>
+        </dl>
+        <button class="ui-btn ui-btn-primary db-submit" type="button" @click="submit">Add trade</button>
       </div>
     </div>
-  </div>
 
-  <div
-    v-if="zeroSaleOpen"
-    class="modal zero-sale-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="zero-sale-title"
-    @keydown.esc="zeroSaleOpen = false"
-  >
-    <div class="modal-content">
-      <h2 id="zero-sale-title">Sell {{ store.qtyInput }} {{ store.formSymbol }} for {{ zeroAmount }}?</h2>
-      <p>
-        This records the position as worthless. No cash comes in, and its full cost counts as a realized loss. Sales at
-        {{ zeroAmount }} are very rare, so check this is what you meant.
-      </p>
-      <div class="zero-sale-actions">
-        <button ref="zeroSaleCancel" class="btn" type="button" @click="zeroSaleOpen = false">Cancel</button>
-        <button class="btn btn-danger" type="button" @click="confirmZeroSale">Record sale at {{ zeroAmount }}</button>
-      </div>
-    </div>
-  </div>
+    <ConfirmDialog
+      :open="zeroSaleOpen"
+      icon="warn"
+      :title="`Sell ${store.qtyInput} ${store.formSymbol} for ${zeroAmount}?`"
+      :message="`This records the position as worthless. No cash comes in, and its full cost counts as a realized loss. Sales at ${zeroAmount} are very rare, so check this is what you meant.`"
+      :confirm-label="`Record sale at ${zeroAmount}`"
+      @confirm="confirmZeroSale"
+      @cancel="zeroSaleOpen = false"
+    />
+  </section>
 </template>
-
-<style scoped>
-.zero-sale-actions {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
-  margin-top: 16px;
-}
-</style>

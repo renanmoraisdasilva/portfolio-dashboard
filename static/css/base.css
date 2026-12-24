@@ -21,6 +21,32 @@
   --border: #2d3748;
   --glow: rgba(0, 217, 255, 0.25);
   --card-gap: 16px;
+
+  /* The modern design system (the `ui-*` classes in components.css). The Holdings
+     page uses it; the other pages still use the older names above until they move. */
+  --ui-bg: #0a0e1a;
+  --ui-surface: #121a2b;
+  --ui-surface-2: #18223a;
+  --ui-surface-3: #1f2a44;
+  --ui-inset: #0d1322;
+  --ui-border: #243047;
+  --ui-border-strong: #334160;
+  --ui-ink: #f1f5f9;
+  --ui-ink-2: #a3b1c6;
+  --ui-muted: #6b7a92;
+  --ui-accent: #3b82f6;
+  --ui-accent-hover: #2f6fdc;
+  --ui-accent-soft: rgba(59, 130, 246, 0.14);
+  --ui-up: #34d399;
+  --ui-down: #f87171;
+  --ui-danger: #dc2626;
+  --ui-danger-hover: #b91c1c;
+  --ui-danger-soft: rgba(248, 113, 113, 0.12);
+  --ui-warn: #fbbf24;
+  --ui-ring: 0 0 0 3px rgba(59, 130, 246, 0.45);
+  --ui-radius-sm: 8px;
+  --ui-radius: 12px;
+  --ui-radius-lg: 16px;
 }
 
 @media (max-width: 600px) {

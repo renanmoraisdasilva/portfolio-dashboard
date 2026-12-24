@@ -13,6 +13,7 @@ body {
   padding: 32px;
   line-height: 1.5;
   overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
 }
 
 h1,
@@ -36,26 +37,29 @@ h2 {
   max-width: 100%;
 }
 .app-nav .nav-link {
-  padding: 8px 14px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
+  padding: 6px 12px;
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-ink-2);
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 500;
   text-decoration: none;
   white-space: nowrap;
-  transition: all 0.2s ease;
+  transition:
+    background 0.12s,
+    color 0.12s;
 }
 .app-nav .nav-link:hover {
-  border-color: var(--accent-primary);
-  box-shadow: 0 0 10px var(--glow);
+  background: var(--ui-surface);
+  color: var(--ui-ink);
+}
+.app-nav .nav-link:focus-visible {
+  outline: none;
+  box-shadow: var(--ui-ring);
 }
 .app-nav .nav-link.is-active {
-  background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
-  border-color: transparent;
-  color: #fff;
-  box-shadow: 0 0 14px var(--glow);
+  background: var(--ui-surface-2);
+  color: var(--ui-ink);
+  box-shadow: inset 0 0 0 1px var(--ui-border);
 }
 
 /* The one header row, rendered by the shell (`App.vue`) for every page.
@@ -67,8 +71,8 @@ h2 {
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 24px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ui-border);
 }
 .app-brand {
   display: flex;
@@ -77,21 +81,21 @@ h2 {
   min-width: 0;
 }
 .app-logo {
-  width: 44px;
-  height: 44px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   background: linear-gradient(135deg, var(--accent-primary), var(--accent-secondary));
-  border-radius: 10px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-weight: 700;
-  font-size: 22px;
-  box-shadow: 0 0 20px var(--glow);
+  font-weight: 800;
+  font-size: 15px;
 }
 .app-brand-name {
-  font-size: clamp(17px, 14px + 0.5vw, 22px);
-  font-weight: 800;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
   line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
@@ -118,19 +122,43 @@ h2 {
   display: none;
 }
 
-/* A page's own title, below the header. */
+/* The settings gear, at the end of the header row. */
+.app-settings {
+  width: 34px;
+  height: 34px;
+  flex: none;
+}
+.app-settings svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* A page's own title, below the header, with the page's controls (if any) on the right. */
 .page-titlebar {
   margin-bottom: 20px;
 }
+.page-titlebar.has-actions {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.page-titlebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 .page-title {
-  font-size: clamp(22px, 16px + 1vw, 30px);
-  font-weight: 800;
+  font-size: clamp(22px, 16px + 1vw, 28px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
   line-height: 1.2;
 }
 .page-subtitle {
   font-size: 13px;
   color: var(--text-muted);
-  margin-top: 3px;
+  margin-top: 4px;
 }
 
 /* Page-level controls (the simulator's three buttons). Navigation is the

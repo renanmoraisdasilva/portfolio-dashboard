@@ -9,7 +9,8 @@ import {
   formatSigned,
   type SymbolMap,
 } from '@portfolio-dashboard/shared';
-import { useDisplayComputeds, type DisplayComputedsDeps, type DisplayTrade } from './useDisplayComputeds';
+import { dayText, useDisplayComputeds, type DisplayComputedsDeps, type DisplayTrade } from './useDisplayComputeds';
+import { assetColor } from '../components/dashboard/assetColors';
 
 /**
  * Direct tests for the dashboard's view-models — the layer the store suite
@@ -55,7 +56,26 @@ const VALUATION: PortfolioValuation = {
   plByAsset: [],
   brlUsdRate: 0.25,
   salesCount: 0,
+  summary: {
+    USD: summaryView('USD', 200),
+    BRL: summaryView('BRL', 800),
+    undatedRecords: 0,
+  },
 };
+
+function summaryView(currency: 'USD' | 'BRL', value: number): PortfolioValuation['summary']['USD'] {
+  const part = { amount: 0, avgRate: null, effect: 0 };
+  return {
+    currency,
+    value,
+    netDeposits: value,
+    totalPnl: 0,
+    market: { total: 0, open: 0, realized: 0, sales: 0, interest: 0 },
+    bySource: [],
+    currencyEffect: { total: 0, rateNow: currency === 'USD' ? 0.25 : 4, broughtIn: part, booked: part },
+    unreconciled: 0,
+  };
+}
 
 const RATE = 0.25;
 const TIME = '2026-01-02T12:00:00.000Z';
@@ -67,7 +87,9 @@ function makeVm(overrides: Partial<DisplayComputedsDeps> = {}) {
     priceError: () => null,
     trades: () => [],
     classifier: () => createSymbolClassifier(SYMBOLS),
+    symbols: () => SYMBOLS,
     brlUsdRate: () => RATE,
+    cardsCurrency: () => 'USD',
     activeMetric: () => 'value',
     historyOHLC: () => [],
     pnlOHLC: () => [],
@@ -89,7 +111,12 @@ describe('the metric and chart view-models on an absent valuation', () => {
     expect(vm.metrics.value.breakEven).toBe(true); // the server's default when it sends nothing
     expect(vm.allocation.value.labels).toEqual([]);
     expect(vm.allocation.value.colors).toEqual([]);
-    expect(vm.plByAsset.value.values).toEqual([]);
+    expect(vm.marketBySource.value.values).toEqual([]);
+  });
+
+  test('the cards read the money summary as the server sent it, and nothing before it arrives (FU-1)', () => {
+    expect(makeVm().moneySummary.value).toBeNull();
+    expect(makeVm({ valuation: () => VALUATION }).moneySummary.value).toBe(VALUATION.summary);
   });
 
   test('investedShareOfTotal is a share of the total, not the server investedPct', () => {
@@ -140,7 +167,7 @@ describe('the metric and chart view-models on an absent valuation', () => {
     });
   });
 
-  test('allocation colours cycle the palette and P/L colours follow the sign', () => {
+  test('allocation colours follow each asset, not its position in the list', () => {
     const vm = makeVm({
       valuation: () => ({
         ...VALUATION,
@@ -149,14 +176,50 @@ describe('the metric and chart view-models on an absent valuation', () => {
           { label: 'B', value: 1, pct: 40 },
           { label: 'C', value: 1, pct: 0 },
         ],
-        plByAsset: [
-          { symbol: 'WIN', pl: 5 },
-          { symbol: 'LOSE', pl: -5 },
+      }),
+    });
+    expect(vm.allocation.value.colors).toEqual(['A', 'B', 'C'].map((s) => assetColor(s, SYMBOLS)));
+    const reordered = makeVm({
+      valuation: () => ({
+        ...VALUATION,
+        allocation: [
+          { label: 'C', value: 1, pct: 50 },
+          { label: 'A', value: 1, pct: 50 },
         ],
       }),
     });
-    expect(vm.allocation.value.colors).toEqual(['#dc2626', '#15803d', '#0891b2']);
-    expect(vm.plByAsset.value.colors).toEqual(['#10b981', '#ef4444']);
+    expect(reordered.allocation.value.colors).toEqual([assetColor('C', SYMBOLS), assetColor('A', SYMBOLS)]);
+  });
+});
+
+describe('market P/L by source (FU-1)', () => {
+  const bar = (key: string, total: number, currency: 'USD' | 'BRL' = 'USD') => ({
+    key,
+    label: key,
+    kind: 'asset' as const,
+    currency,
+    open: total,
+    realized: 0,
+    total,
+  });
+  const withBars = (usd: ReturnType<typeof bar>[], brl: ReturnType<typeof bar>[]): PortfolioValuation => ({
+    ...VALUATION,
+    summary: {
+      ...VALUATION.summary,
+      USD: { ...VALUATION.summary.USD, bySource: usd },
+      BRL: { ...VALUATION.summary.BRL, bySource: brl },
+    },
+  });
+
+  test('reads the bars of the currency the cards are in, green for a gain and red for a loss', () => {
+    const valuation = withBars([bar('WIN', 5), bar('LOSE', -5)], [bar('WIN', 25), bar('LOSE', -25)]);
+    const usd = makeVm({ valuation: () => valuation }).marketBySource.value;
+    expect(usd.values).toEqual([5, -5]);
+    expect(usd.colors).toEqual(['#10b981', '#ef4444']);
+
+    const brl = makeVm({ valuation: () => valuation, cardsCurrency: () => 'BRL' }).marketBySource.value;
+    expect(brl.values).toEqual([25, -25]);
+    expect(brl.currency).toBe('BRL');
   });
 });
 
@@ -191,11 +254,22 @@ describe('trade rows', () => {
     expect(t.time).toBe(new Date(TIME).toLocaleString());
   });
 
-  test('a USD sell books its profit without a plus prefix', () => {
+  test('a USD sell shows its profit signed, like a BRL one', () => {
     const vm = makeVm({ trades: () => [trade({ side: 'sell', profit: 12.5 })] });
     const t = vm.tradeRows.value[0];
     expect(t.isBuy).toBe(false);
-    expect(t.profit).toEqual({ text: '$12.50', positive: true });
+    expect(t.profit).toEqual({ text: '+$12.50', positive: true });
+  });
+
+  test('a row carries what the table shows beside the figures', () => {
+    const vm = makeVm({ trades: () => [trade({ qty: 0.5, price: 100, cashEntryId: 'c1' })] });
+    const t = vm.tradeRows.value[0];
+    expect(t.date).toBe(dayText(new Date(TIME).getTime()));
+    expect(t.clock).toMatch(/^\d{2}:\d{2}$/);
+    expect(t.qtyText).toBe('0.5');
+    expect(t.currency).toBe('USD');
+    expect(t.color).toMatch(/^#[0-9a-f]{6}$/);
+    expect(t.cashEntryId).toBe('c1');
   });
 
   test('a BRL non-bond trade formats price, total and profit in reais', () => {
@@ -205,7 +279,7 @@ describe('trade rows', () => {
     const t = vm.tradeRows.value[0];
     expect(t.price).toBe(formatMoney(169.27, 'BRL'));
     expect(t.total).toBe(formatMoney(1_692.7, 'BRL'));
-    expect(t.profit).toEqual({ text: formatSigned(-30, 'BRL'), positive: false });
+    expect(t.profit).toEqual({ text: `−${formatMoney(30, 'BRL')}`, positive: false });
   });
 
   test('a trade with no stored price falls back to the live price for its total', () => {

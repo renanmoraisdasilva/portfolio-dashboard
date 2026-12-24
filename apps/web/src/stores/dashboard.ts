@@ -45,16 +45,14 @@ export interface DashboardTrade {
   price?: number | null;
   profit?: number;
   time: string;
+  /** The cash entry this trade created, when it moved cash. That entry can only be removed with the trade. */
+  cashEntryId?: string | null;
   _tmpId?: string;
 }
 
 // The import formatter lives with the import tool; re-exported here because
 // `dashboard.import.test.ts` has always imported it from this module.
 export { importErrorMessage } from '../composables/useSettings';
-
-// The allocation palette is presentation, so it lives with the allocation
-// view-model; re-exported here to keep this module's public surface unchanged.
-export { ALLOCATION_PALETTE } from '../composables/useDisplayComputeds';
 
 const usd = (n: number): string => formatMoney(n, 'USD');
 const brl = (n: number): string => formatMoney(n, 'BRL');
@@ -91,6 +89,9 @@ export const useDashboardStore = defineStore(
 
     const allocationShowCash = ref(true);
     const allocCurrency = ref<Currency>('USD');
+    /** Which currency the top cards read in, and whether their breakdown is open: view preferences, kept per browser. */
+    const cardsCurrency = ref<Currency>('USD');
+    const cardsBreakdownOpen = ref(false);
 
     const tab = ref<Tab>('dashboard');
     const activeSeries = ref<'all' | 'value' | 'pnl'>('value');
@@ -99,6 +100,12 @@ export const useDashboardStore = defineStore(
     const selectedDays = ref(60);
     const priceError = ref<string | null>(null);
     const staleWarning = ref<string | null>(null);
+    /**
+     * The same price problems as `staleWarning`, split for the notice: the symbols
+     * whose cached price is past its TTL (with how old), and every other warning.
+     */
+    const stalePrices = ref<Array<{ symbol: string; ageMs: number }>>([]);
+    const priceWarnings = ref<string[]>([]);
     const deleteTradeIndex = ref<number | null>(null);
     const loading = ref(false);
 
@@ -227,6 +234,7 @@ export const useDashboardStore = defineStore(
         price: t.price ?? null,
         profit: t.profit,
         time: t.time ?? new Date().toISOString(),
+        cashEntryId: t.cash_entry_id ?? null,
       };
     }
 
@@ -250,12 +258,13 @@ export const useDashboardStore = defineStore(
      */
     const {
       metrics,
+      moneySummary,
       zeroPriceAssets,
       hasPriceError,
       positionRows,
       cashPositionRows,
       allocation,
-      plByAsset,
+      marketBySource,
       projection,
       tradeRows,
       valueCandles,
@@ -265,7 +274,9 @@ export const useDashboardStore = defineStore(
       priceError: () => priceError.value,
       trades: () => trades.value,
       classifier: () => classifier.value,
+      symbols: () => symbolDetails.value,
       brlUsdRate: () => brlUsdRate.value,
+      cardsCurrency: () => cardsCurrency.value,
       activeMetric: () => activeMetric.value,
       historyOHLC: () => historyOHLC.value,
       pnlOHLC: () => pnlOHLC.value,
@@ -444,6 +455,8 @@ export const useDashboardStore = defineStore(
         warnings.push('No BRL/USD rate has ever been recorded, so BRL amounts are counted 1:1 in USD totals.');
       else if (nextMeta.BRLUSD?.estimatedFrom) warnings.push('No current BRL/USD rate. Using the last one recorded.');
       staleWarning.value = warnings.length > 0 ? warnings.join(' ') : null;
+      stalePrices.value = stale.map((s) => ({ symbol: s, ageMs: Date.now() - nextTs[s] })).sort((a, b) => b.ageMs - a.ageMs);
+      priceWarnings.value = warnings.filter((w) => !w.startsWith('Price may be stale'));
 
       const zeroed = Object.keys(nextPrices).filter((k) => nextPrices[k] == null || nextPrices[k] === 0);
       if (zeroed.length > 0) {
@@ -564,6 +577,8 @@ export const useDashboardStore = defineStore(
       currencySymbols,
       allocationShowCash,
       allocCurrency,
+      cardsCurrency,
+      cardsBreakdownOpen,
       interestMonthsCollapsed,
       interestUSDMonthsCollapsed,
       tab,
@@ -582,6 +597,8 @@ export const useDashboardStore = defineStore(
       triggeredRows,
       priceError,
       staleWarning,
+      stalePrices,
+      priceWarnings,
       settingsOpen,
       deleteTradeIndex,
       loading,
@@ -596,13 +613,14 @@ export const useDashboardStore = defineStore(
       qtyPct,
       tradeableSymbols,
       metrics,
+      moneySummary,
       hasPriceError,
       zeroPriceAssets,
       positionRows,
       cashPositionRows,
       tradeRows,
       allocation,
-      plByAsset,
+      marketBySource,
       projection,
       valueCandles,
       isBRLAsset,
@@ -659,5 +677,14 @@ export const useDashboardStore = defineStore(
       resetTradeForm,
     };
   },
-  { persist: ['allocationShowCash', 'allocCurrency', 'interestMonthsCollapsed', 'interestUSDMonthsCollapsed'] },
+  {
+    persist: [
+      'allocationShowCash',
+      'allocCurrency',
+      'cardsCurrency',
+      'cardsBreakdownOpen',
+      'interestMonthsCollapsed',
+      'interestUSDMonthsCollapsed',
+    ],
+  },
 );

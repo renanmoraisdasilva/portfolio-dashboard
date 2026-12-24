@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { setActivePinia, createPinia } from 'pinia';
 import { network, stubNetwork, valuationCalls, type StubRoute } from '../test/networkHarness';
+import { formatMoney } from '@portfolio-dashboard/shared';
 
 const SYMBOLS = {
   BTC: { id: 'BTC', name: 'Bitcoin', type: 'crypto' },
@@ -99,19 +100,21 @@ describe('dashboard store — a healthy server', () => {
     expect(store.metrics.investedPct).toBe(47.57);
     expect(store.metrics.investedShareOfTotal).not.toBeCloseTo(store.metrics.investedPct, 1);
     expect(store.positionRows).toEqual([
-      expect.objectContaining({ symbol: 'BTC', value: '$3200.10', pl: '+$1628.10', plPct: '+103.60%' }),
+      expect.objectContaining({ symbol: 'BTC', value: '$3,200.10', pl: '+$1,628.10', plPct: '+103.60%' }),
     ]);
   });
 
-  test('formats the BRL cash row in USD but its P/L in BRL', async () => {
+  test('the BRL cash row shows its balance in reais, its US$ value beside it, and its interest in reais', async () => {
     const store = await loadStore();
     await store.load();
 
     const row = store.cashPositionRows[0];
     expect(row.symbol).toBe('BRL (100% CDI)');
-    expect(row.value).toBe('$2352.00');
-    expect(row.avg).toBe('$0.1960');
-    expect(row.pl).toBe('+R$19943.92');
+    expect(row.label).toBe('Reais cash');
+    expect(row.sub).toBe('100% CDI');
+    expect(row.balance).toBe(formatMoney(12_000, 'BRL'));
+    expect(row.value).toBe('$2,352.00');
+    expect(row.pl).toBe(`+${formatMoney(19_943.92, 'BRL')}`);
   });
 
   test('a losing position signs its P/L with a minus, not a doubled sign', async () => {
@@ -125,10 +128,10 @@ describe('dashboard store — a healthy server', () => {
     await store.load();
 
     const row = store.positionRows[0];
-    expect(row.pl).toBe('-$1234.56');
-    expect(row.pl.startsWith('+-')).toBe(false);
+    expect(row.pl).toBe('−$1,234.56');
+    expect(row.pl.startsWith('+')).toBe(false);
     expect(row.positive).toBe(false);
-    expect(row.plPct).toBe('-39.28%');
+    expect(row.plPct).toBe('−39.28%');
   });
 
   test('positions and cash rows are separate lists, as the table renders them', async () => {

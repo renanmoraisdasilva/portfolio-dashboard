@@ -68,16 +68,23 @@ async function mountForm() {
   return { store, wrapper };
 }
 
+/** A segmented-control button. The cash sources read "US$ cash" / "R$ cash"; the tests name them by currency. */
+const CHIP_TEXT: Record<string, string> = { USD: 'US$ cash', BRL: 'R$ cash' };
 function findChip(wrapper: VueWrapper, text: string): DOMWrapper<Element> {
-  const chip = wrapper.findAll('button.chip').find((b) => b.text() === text);
+  const label = CHIP_TEXT[text] ?? text;
+  const chip = wrapper.findAll('.ui-seg button').find((b) => b.text() === label);
   if (!chip) throw new Error(`no chip labelled ${text}`);
   return chip;
 }
 
-function priceLabel(wrapper: VueWrapper): string {
-  const label = wrapper.findAll('label').find((l) => l.text().startsWith('Price'));
-  return label ? label.text() : '<missing>';
+/** The currency shown in front of a field (`US$` / `R$`), found through the field's label. */
+function affixOf(wrapper: VueWrapper, labelText: string): string {
+  const label = wrapper.findAll('label').find((l) => l.text() === labelText);
+  const field = label ? wrapper.find(`#${label.attributes('for')}`) : null;
+  return field?.element.previousElementSibling?.textContent ?? '<missing>';
 }
+const priceLabel = (wrapper: VueWrapper): string => affixOf(wrapper, 'Price');
+const totalCurrency = (wrapper: VueWrapper): string => affixOf(wrapper, 'Total');
 
 function toasts() {
   return useToast().toasts;
@@ -93,28 +100,27 @@ beforeEach(() => {
 describe('AddTradeForm — the price field', () => {
   test('the label follows the asset currency, and switching symbols re-quotes the field', async () => {
     const { wrapper } = await mountForm();
-    expect(priceLabel(wrapper)).toBe('Price (USD)');
+    expect(priceLabel(wrapper)).toBe('US$');
 
     await wrapper.find('select').setValue('BOVA11');
-    expect(priceLabel(wrapper)).toBe('Price (R$)');
+    expect(priceLabel(wrapper)).toBe('R$');
     expect(wrapper.find<HTMLInputElement>('input[placeholder="0.00"]').element.value).toBe('169.27');
 
     // Regression: a USD asset used to leave the previous symbol's quote in
     // the field, so every total below it was computed from the wrong price.
     await wrapper.find('select').setValue('SPY');
-    expect(priceLabel(wrapper)).toBe('Price (USD)');
+    expect(priceLabel(wrapper)).toBe('US$');
     expect(wrapper.find<HTMLInputElement>('input[placeholder="0.00"]').element.value).toBe('500.00');
   });
 
-  test('the stepper edits the quoted price in its own units', async () => {
+  test('a price typed for a BRL asset stays in reais', async () => {
     const { store, wrapper } = await mountForm();
     await wrapper.find('select').setValue('BOVA11');
 
-    // The two steppers are quantity then price.
-    const priceStepper = wrapper.findAll('.stepper')[1];
-    await priceStepper.findAll('button')[1].trigger('click');
+    await wrapper.find('input[placeholder="0.00"]').setValue('170.27');
 
     expect(store.priceInput).toBe('170.27');
+    expect(priceLabel(wrapper)).toBe('R$');
   });
 });
 
@@ -265,7 +271,7 @@ describe('AddTradeForm — after a trade is saved', () => {
     const submit = () =>
       wrapper
         .findAll('button')
-        .find((b) => b.text() === 'Add Trade')!
+        .find((b) => b.text() === 'Add trade')!
         .trigger('click');
     const fill = async () => {
       await wrapper.find('input[placeholder="0.0000"]').setValue('0.01');
@@ -464,7 +470,7 @@ describe('AddTradeForm — selling at $0', () => {
     await sellAt(wrapper, 'input[placeholder="0.00"]', '0');
     network.calls.length = 0;
 
-    await click(wrapper, 'Add Trade');
+    await click(wrapper, 'Add trade');
     await flushPromises();
 
     expect(wrapper.find('[role="dialog"]').text()).toContain('Sell 0.05 BTC for $0?');
@@ -485,7 +491,7 @@ describe('AddTradeForm — selling at $0', () => {
     await sellAt(wrapper, 'input[placeholder="0.00"]', '0');
     network.calls.length = 0;
 
-    await click(wrapper, 'Add Trade');
+    await click(wrapper, 'Add trade');
     await click(wrapper, 'Cancel');
 
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
@@ -496,7 +502,7 @@ describe('AddTradeForm — selling at $0', () => {
   test('Escape cancels too', async () => {
     const { wrapper } = await mountForm();
     await sellAt(wrapper, 'input[placeholder="0.00"]', '0');
-    await click(wrapper, 'Add Trade');
+    await click(wrapper, 'Add trade');
 
     await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Escape' });
 
@@ -509,7 +515,7 @@ describe('AddTradeForm — selling at $0', () => {
 
     expect(store.priceInput).toBe('0');
     expect(store.resolvedTradePrice()).toBe(0);
-    await click(wrapper, 'Add Trade');
+    await click(wrapper, 'Add trade');
     expect(wrapper.find('[role="dialog"]').exists()).toBe(true);
   });
 
@@ -524,7 +530,7 @@ describe('AddTradeForm — selling at $0', () => {
     await wrapper.find('select').setValue('BOVA11');
     await sellAt(wrapper, 'input[placeholder="0.00"]', '0');
 
-    await click(wrapper, 'Add Trade');
+    await click(wrapper, 'Add trade');
 
     expect(wrapper.find('[role="dialog"]').text()).toContain('Sell 0.05 BOVA11 for R$ 0?');
     expect(wrapper.find('[role="dialog"]').text()).not.toContain('$0');
@@ -535,7 +541,7 @@ describe('AddTradeForm — selling at $0', () => {
     stubNetwork([saved, ...routes()]);
     await sellAt(wrapper, 'input[placeholder="0.00"]', '1000');
 
-    await click(wrapper, 'Add Trade');
+    await click(wrapper, 'Add trade');
     await flushPromises();
 
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
@@ -546,7 +552,7 @@ describe('AddTradeForm — selling at $0', () => {
     await wrapper.find('input[placeholder="0.0000"]').setValue('0.05');
     await wrapper.find('input[placeholder="0.00"]').setValue('0');
 
-    await click(wrapper, 'Add Trade');
+    await click(wrapper, 'Add trade');
 
     expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     expect((await store.addTrade()).message).toContain('above zero');
@@ -562,9 +568,9 @@ describe('AddTradeForm — cash source', () => {
     await wrapper.find('select').setValue(symbol);
 
     expect(store.formCashSource).toBe(source);
-    expect(wrapper.find('input[type="text"]').attributes('placeholder')).toBe(`enter total in ${source}`);
-    expect(findChip(wrapper, source).classes()).toContain('active');
-    expect(findChip(wrapper, other).classes()).not.toContain('active');
+    expect(totalCurrency(wrapper)).toBe(source === 'USD' ? 'US$' : 'R$');
+    expect(findChip(wrapper, source).classes()).toContain('on');
+    expect(findChip(wrapper, other).classes()).not.toContain('on');
     expect(findChip(wrapper, other).attributes('disabled')).toBeDefined();
 
     await findChip(wrapper, other).trigger('click');
@@ -582,7 +588,7 @@ describe('AddTradeForm — cash source', () => {
 
     await findChip(wrapper, 'BRL').trigger('click');
     expect(store.formCashSource).toBe('BRL');
-    expect(total.attributes('placeholder')).toBe('enter total in BRL');
+    expect(totalCurrency(wrapper)).toBe('R$');
     expect(store.totalInput).toBe(formatMoney(1_000 / 0.196, 'BRL'));
     expect(store.qtyInput).toBe(qty);
   });
@@ -601,15 +607,15 @@ describe('AddTradeForm — cash source', () => {
     expect(store.formCashSource).toBe('USD');
   });
 
-  test('available cash is shown per currency, and the side chips are state', async () => {
+  test('available cash is shown per currency, and the side buttons are state', async () => {
     const { store, wrapper } = await mountForm();
 
-    expect(wrapper.findAll('b').map((b) => b.text())).toEqual([formatMoney(20_000, 'USD'), formatMoney(12_000, 'BRL')]);
+    expect(wrapper.findAll('dd').map((b) => b.text())).toEqual([formatMoney(20_000, 'USD'), formatMoney(12_000, 'BRL')]);
 
     await findChip(wrapper, 'Sell').trigger('click');
     expect(store.formSide).toBe('sell');
-    expect(findChip(wrapper, 'Sell').classes()).toContain('active');
-    expect(findChip(wrapper, 'Buy').classes()).not.toContain('active');
+    expect(findChip(wrapper, 'Sell').classes()).toContain('on');
+    expect(findChip(wrapper, 'Buy').classes()).not.toContain('on');
   });
 
   test('the slider and the quantity field are inverses on a BRL asset', async () => {
@@ -637,7 +643,7 @@ describe('AddTradeForm — submitting', () => {
     const { store, wrapper } = await mountForm();
     await wrapper.find('input[placeholder="0.0000"]').setValue('1');
 
-    await wrapper.find('button.trade-add-btn').trigger('click');
+    await wrapper.find('button.db-submit').trigger('click');
     await flushPromises();
 
     expect(store.trades).toHaveLength(1);
@@ -654,7 +660,7 @@ describe('AddTradeForm — submitting', () => {
     await wrapper.find('input[placeholder="0.0000"]').setValue('1');
 
     network.offline = true;
-    await wrapper.find('button.trade-add-btn').trigger('click');
+    await wrapper.find('button.db-submit').trigger('click');
     await flushPromises();
 
     // `request()` wraps the network failure in an ApiError, so the form shows

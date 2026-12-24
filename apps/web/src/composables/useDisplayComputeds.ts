@@ -1,6 +1,14 @@
 import { computed } from 'vue';
 import type { components } from '@portfolio-dashboard/shared';
-import { computeProjection, formatMoney, formatSigned, type Currency, type SymbolClassifier } from '@portfolio-dashboard/shared';
+import {
+  computeProjection,
+  formatMoney,
+  formatSigned,
+  type Currency,
+  type SymbolClassifier,
+  type SymbolMap,
+} from '@portfolio-dashboard/shared';
+import { assetColor } from '../components/dashboard/assetColors';
 
 /**
  * The dashboard's view-models: the computeds that turn stored server state
@@ -36,6 +44,7 @@ export interface DisplayTrade {
   price?: number | null;
   profit?: number;
   time: string;
+  cashEntryId?: string | null;
 }
 
 /** Everything the view-models derive from. All getters, so a computed never holds a setup-time snapshot. */
@@ -50,8 +59,12 @@ export interface DisplayComputedsDeps {
   readonly trades: () => DisplayTrade[];
   /** Classifier deciding a symbol's display currency (`isBRLNonBond` etc.). */
   readonly classifier: () => SymbolClassifier;
+  /** Symbol metadata (name, asset class): the tables' names and every asset's colour. */
+  readonly symbols: () => SymbolMap;
   /** BRLUSD — one BRL in USD (~0.196). `0` means unknown, not parity. */
   readonly brlUsdRate: () => number;
+  /** Which currency the cards (and the Market P/L chart) read in. */
+  readonly cardsCurrency: () => Currency;
   /** Which chart series is selected; picks the candle source. */
   readonly activeMetric: () => 'value' | 'pnl';
   /** Portfolio-value OHLC candles. */
@@ -64,30 +77,33 @@ export interface DisplayComputedsDeps {
   readonly history: () => HistoryPoint[];
 }
 
-/** The allocation chart's slice colours, cycled by index; re-exported by the store. */
-export const ALLOCATION_PALETTE = [
-  '#dc2626',
-  '#15803d',
-  '#0891b2',
-  '#1e40af',
-  '#7c3aed',
-  '#d97706',
-  '#06b6d4',
-  '#22c55e',
-  '#f97316',
-  '#eab308',
-  '#a855f7',
-  '#3b82f6',
-];
-
-/** A row's own-currency display string, without `formatMoney`'s thousands spacing — the tables have always rendered this way. */
-function legacyAmount(amount: number, currency: Currency): string {
-  return `${currency === 'BRL' ? 'R$' : '$'}${Math.abs(amount).toFixed(2)}`;
+/** Money for the tables: the app's one formatter, with a true minus sign. */
+export function tableMoney(amount: number, currency: Currency): string {
+  return formatMoney(amount, currency).replace('-', '−');
 }
 
-function legacySigned(amount: number, currency: Currency): string {
-  return `${amount < 0 ? '-' : '+'}${legacyAmount(amount, currency)}`;
+/** Signed money for P/L columns: `+$1,628.10`, `−R$ 364,00`. */
+export function tableSigned(amount: number, currency: Currency): string {
+  return formatSigned(amount, currency).replace(/^-/, '−');
 }
+
+/** A quantity without trailing zeros: 95, 0.47, 0.0762, 1,250.5. Six decimals below one unit, four above. */
+export function formatQty(qty: number): string {
+  const digits = Math.abs(qty) >= 1000 ? 2 : Math.abs(qty) >= 1 ? 4 : 6;
+  return Number(qty.toFixed(digits)).toLocaleString('en-US', { maximumFractionDigits: digits });
+}
+
+const pctText = (pct: number): string => `${pct >= 0 ? '+' : '−'}${Math.abs(pct).toFixed(2)}%`;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+/** `24 Dec 2026`: the same on every machine, whatever its locale. */
+export function dayText(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
+const clockText = (ms: number): string => {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+};
 
 export function useDisplayComputeds(deps: DisplayComputedsDeps) {
   const priceOf = (s: string): number => deps.prices()[s] ?? 0;
@@ -111,6 +127,9 @@ export function useDisplayComputeds(deps: DisplayComputedsDeps) {
     };
   });
 
+  /** The cards' figures in both currencies, computed by the server (FU-1). */
+  const moneySummary = computed(() => deps.valuation()?.summary ?? null);
+
   const zeroPriceAssets = computed(() => {
     const prices = deps.prices();
     return Object.keys(prices).filter((k) => prices[k] == null || prices[k] === 0);
@@ -121,36 +140,50 @@ export function useDisplayComputeds(deps: DisplayComputedsDeps) {
     (deps.valuation()?.rows ?? [])
       .filter((row) => row.kind === 'position')
       .map((row) => {
-        const brl = row.valueCurrency === 'BRL';
-        const money = (amount: number): string => legacyAmount(amount, brl ? 'BRL' : 'USD');
+        const currency: Currency = row.valueCurrency === 'BRL' ? 'BRL' : 'USD';
         const unknown = row.priceSource === 'none';
-        const estimate = row.priceSource === 'history' || row.priceSource === 'trade' || row.priceSource === 'cost' ? '≈ ' : '';
+        const estimated = row.priceSource === 'history' || row.priceSource === 'trade' || row.priceSource === 'cost';
+        const estimate = estimated ? '≈ ' : '';
         return {
           symbol: row.symbol,
-          qty: row.qty.toFixed(4),
-          avg: row.avgCost > 0 ? money(row.avgCost) : '—',
-          cur: unknown ? '—' : `${estimate}${money(row.currentPrice)}`,
-          value: unknown ? '—' : `${estimate}${money(row.value)}`,
-          pl: unknown ? '—' : `${estimate}${legacySigned(row.pl, row.plCurrency)}`,
-          plPct: unknown ? '—' : `${estimate}${row.plPct >= 0 ? '+' : ''}${row.plPct.toFixed(2)}%`,
+          name: deps.symbols()[row.symbol]?.name ?? '',
+          currency,
+          color: assetColor(row.symbol, deps.symbols()),
+          qty: formatQty(row.qty),
+          avg: row.avgCost > 0 ? tableMoney(row.avgCost, currency) : '—',
+          cur: unknown ? '—' : `${estimate}${tableMoney(row.currentPrice, currency)}`,
+          value: unknown ? '—' : `${estimate}${tableMoney(row.value, currency)}`,
+          pl: unknown ? '—' : `${estimate}${tableSigned(row.pl, row.plCurrency)}`,
+          plPct: unknown ? '—' : `${estimate}${pctText(row.plPct)}`,
+          estimated,
           positive: row.pl >= 0,
         };
       }),
   );
 
+  /**
+   * The two cash rows. Each shows its balance in its own currency (R$ for reais), with
+   * the US$ value it adds to the portfolio beside it, and the interest it has earned.
+   */
   const cashPositionRows = computed(() =>
     (deps.valuation()?.rows ?? [])
       .filter((row) => row.kind !== 'position')
-      .map((row) => ({
-        symbol: row.symbol,
-        qty: row.qty.toFixed(2),
-        avg: row.kind === 'brl-cash' ? `$${row.avgCost.toFixed(4)}` : '-',
-        cur: row.kind === 'brl-cash' ? `$${row.currentPrice.toFixed(4)}` : '-',
-        value: `$${row.value.toFixed(2)}`,
-        pl: legacySigned(row.pl, row.plCurrency),
-        plPct: `${row.plPct >= 0 ? '+' : ''}${row.plPct.toFixed(2)}%`,
-        positive: row.pl >= 0,
-      })),
+      .map((row) => {
+        const reais = row.kind === 'brl-cash';
+        const detail = /\(([^)]+)\)/.exec(row.symbol)?.[1] ?? '';
+        return {
+          symbol: row.symbol,
+          label: reais ? 'Reais cash' : 'Dollar cash',
+          sub: reais ? detail || 'in reais' : 'interest-bearing',
+          currency: (reais ? 'BRL' : 'USD') as Currency,
+          color: assetColor(reais ? 'BRL' : 'Dollar', deps.symbols()),
+          balance: reais ? tableMoney(row.qty, 'BRL') : tableMoney(row.value, 'USD'),
+          value: tableMoney(row.value, 'USD'),
+          pl: tableSigned(row.pl, row.plCurrency),
+          plPct: pctText(row.plPct),
+          positive: row.pl >= 0,
+        };
+      }),
   );
 
   const allocation = computed(() => {
@@ -159,16 +192,23 @@ export function useDisplayComputeds(deps: DisplayComputedsDeps) {
       labels: slices.map((slice) => slice.label),
       values: slices.map((slice) => slice.value),
       pcts: slices.map((slice) => slice.pct),
-      colors: slices.map((_, i) => ALLOCATION_PALETTE[i % ALLOCATION_PALETTE.length]),
+      colors: slices.map((slice) => assetColor(slice.label, deps.symbols())),
     };
   });
 
-  const plByAsset = computed(() => {
-    const rows = deps.valuation()?.plByAsset ?? [];
+  /**
+   * "Market P/L by source": each asset (open + what its sales realized) and the interest in each
+   * currency, in the cards' currency. The server's figures, so the bars add up to the Market P/L card.
+   */
+  const marketBySource = computed(() => {
+    const currency = deps.cardsCurrency();
+    const bars = deps.valuation()?.summary?.[currency]?.bySource ?? [];
     return {
-      labels: rows.map((row) => row.symbol),
-      values: rows.map((row) => row.pl),
-      colors: rows.map((row) => (row.pl >= 0 ? '#10b981' : '#ef4444')),
+      currency,
+      bars,
+      labels: bars.map((b) => b.label),
+      values: bars.map((b) => b.total),
+      colors: bars.map((b) => (b.total >= 0 ? '#10b981' : '#ef4444')),
     };
   });
 
@@ -177,52 +217,33 @@ export function useDisplayComputeds(deps: DisplayComputedsDeps) {
   const tradeRows = computed(() => {
     const rate = deps.brlUsdRate() || 1;
     const classifier = deps.classifier();
-    const isBRLNonBond = (s: string): boolean => classifier.isBRLNonBond(s);
-    const isBRLBond = (s: string): boolean => classifier.isBRLBond(s);
     return deps.trades().map((t) => {
       const symbol = t.symbol;
-      let price: string;
-      let total: string;
-      let profit: { text: string; positive: boolean | null };
-
-      if (isBRLNonBond(symbol)) {
-        const raw = t.price || priceOf(symbol);
-        price = t.price !== null && t.price !== undefined ? formatMoney(raw, 'BRL') : '-';
-        total = formatMoney(t.qty * raw, 'BRL');
-        profit = { text: '-', positive: null };
-        if (t.side === 'sell' && typeof t.profit === 'number') {
-          profit = { text: formatSigned(t.profit, 'BRL'), positive: t.profit >= 0 };
-        }
-      } else if (isBRLBond(symbol)) {
-        const rawUSD = t.price || priceOf(symbol);
-        const rawBRL = rawUSD / rate;
-        price = t.price !== null && t.price !== undefined ? formatMoney(rawBRL, 'BRL') : '-';
-        total = formatMoney(t.qty * rawBRL, 'BRL');
-        profit = { text: '-', positive: null };
-        if (t.side === 'sell' && typeof t.profit === 'number') {
-          const profitBRL = t.profit / rate;
-          profit = { text: formatSigned(profitBRL, 'BRL'), positive: profitBRL >= 0 };
-        }
-      } else {
-        const p = t.price || priceOf(symbol);
-        price = t.price !== null && t.price !== undefined ? `$${t.price?.toFixed(2)}` : '-';
-        total = `$${(t.qty * p).toFixed(2)}`;
-        profit = { text: '-', positive: null };
-        if (t.side === 'sell' && typeof t.profit === 'number') {
-          profit = { text: `$${t.profit.toFixed(2)}`, positive: t.profit >= 0 };
-        }
-      }
-
+      const bond = classifier.isBRLBond(symbol);
+      const currency: Currency = classifier.isBRLAsset(symbol) ? 'BRL' : 'USD';
+      // A BRL bond's price is stored in US$, and shown in reais (dormant: no bond is configured).
+      const toShown = (x: number): number => (bond ? x / rate : x);
+      const raw = toShown(t.price || priceOf(symbol));
+      const hasPrice = t.price !== null && t.price !== undefined;
+      const sold = t.side === 'sell' && typeof t.profit === 'number';
+      const profitShown = sold ? toShown(t.profit as number) : 0;
+      const ms = new Date(t.time).getTime();
       return {
         id: t.id,
-        time: new Date(t.time as string).toLocaleString(),
+        time: new Date(t.time).toLocaleString(),
+        date: dayText(ms),
+        clock: clockText(ms),
         symbol,
+        currency,
+        color: assetColor(symbol, deps.symbols()),
         side: String(t.side).toUpperCase(),
         isBuy: t.side === 'buy',
         qty: t.qty,
-        price,
-        total,
-        profit,
+        qtyText: formatQty(t.qty),
+        price: hasPrice ? tableMoney(raw, currency) : '-',
+        total: tableMoney(t.qty * raw, currency),
+        profit: sold ? { text: tableSigned(profitShown, currency), positive: profitShown >= 0 } : { text: '-', positive: null },
+        cashEntryId: t.cashEntryId ?? null,
       };
     });
   });
@@ -240,12 +261,13 @@ export function useDisplayComputeds(deps: DisplayComputedsDeps) {
 
   return {
     metrics,
+    moneySummary,
     zeroPriceAssets,
     hasPriceError,
     positionRows,
     cashPositionRows,
     allocation,
-    plByAsset,
+    marketBySource,
     projection,
     tradeRows,
     valueCandles,

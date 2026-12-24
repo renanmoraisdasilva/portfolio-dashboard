@@ -70,7 +70,7 @@ const button = (wrapper: VueWrapper, text: string) => {
   if (!found) throw new Error(`no button labelled ${text}`);
   return found;
 };
-const createButton = (wrapper: VueWrapper) => wrapper.find('button.btn-primary');
+const createButton = (wrapper: VueWrapper) => wrapper.find('button.ui-btn-primary');
 const selects = (wrapper: VueWrapper) => wrapper.findAll('select');
 const sentAlerts = () => network.sent.filter((s) => s.path === '/api/alerts');
 
@@ -196,26 +196,34 @@ describe('AlertsPanel — the list of alerts', () => {
 
     expect(text).toContain('Falls Below $50,000.00');
     expect(text).toContain('Up 10.00% from R$ 100,00');
-    expect(text).toContain('Active: ✓');
-    expect(text).toContain('Active: ✗');
+    const badges = wrapper.findAll('.db-alert-row .ui-badge').map((b) => b.text());
+    expect(badges).toEqual(['Active', 'Inactive']);
   });
 
-  test('deleting asks first, and does nothing when declined', async () => {
-    const { wrapper } = await mountPanel([VALUE_ALERT]);
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const confirmDelete = async (wrapper: VueWrapper) => {
+    await wrapper.find('.db-alert-row button').trigger('click');
+    await button(wrapper, 'Delete alert').trigger('click');
+    await flushPromises();
+  };
 
-    await wrapper.find('button.btn-danger').trigger('click');
+  test('deleting asks first, in a dialog, and does nothing when cancelled', async () => {
+    const { wrapper } = await mountPanel([VALUE_ALERT]);
+    vi.spyOn(window, 'confirm');
+
+    await wrapper.find('.db-alert-row button').trigger('click');
+    expect(wrapper.find('[role="dialog"]').text()).toContain('Falls Below $50,000.00');
+    await button(wrapper, 'Cancel').trigger('click');
     await flushPromises();
 
+    expect(window.confirm).not.toHaveBeenCalled();
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
     expect(network.calls.filter((c) => c.startsWith('/api/alerts/'))).toEqual([]);
   });
 
   test('a confirmed delete calls the server and reloads', async () => {
     const { wrapper } = await mountPanel([VALUE_ALERT]);
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
-    await wrapper.find('button.btn-danger').trigger('click');
-    await flushPromises();
+    await confirmDelete(wrapper);
 
     expect(network.calls).toContain('/api/alerts/{id}');
     expect(network.calls).toContain('/api/alerts');
@@ -223,14 +231,12 @@ describe('AlertsPanel — the list of alerts', () => {
 
   test('a failed delete is reported', async () => {
     const { wrapper } = await mountPanel([VALUE_ALERT]);
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     stubNetwork([
       { match: (p, m) => p.startsWith('/api/alerts/') && m === 'DELETE', status: 500, body: { error: 'boom' } },
       ...routes(),
     ]);
 
-    await wrapper.find('button.btn-danger').trigger('click');
-    await flushPromises();
+    await confirmDelete(wrapper);
 
     expect(lastToast().kind).toBe('error');
   });
@@ -239,12 +245,12 @@ describe('AlertsPanel — the list of alerts', () => {
 describe('AlertsPanel — triggered alerts', () => {
   test('no banner when nothing has fired', async () => {
     const { wrapper } = await mountPanel();
-    expect(wrapper.find('.triggered-banner').exists()).toBe(false);
+    expect(wrapper.find('.db-triggered').exists()).toBe(false);
   });
 
   test('a value alert shows the price', async () => {
     const { wrapper } = await mountPanel([], [TRIGGERED]);
-    expect(wrapper.find('.triggered-banner').text()).toContain('$40,000.00');
+    expect(wrapper.find('.db-triggered').text()).toContain('$40,000.00');
   });
 
   test('a percentage alert shows the change and where it moved from', async () => {
@@ -261,7 +267,7 @@ describe('AlertsPanel — triggered alerts', () => {
         },
       ],
     );
-    const banner = wrapper.find('.triggered-banner').text().replace(/\s+/g, ' ');
+    const banner = wrapper.find('.db-triggered').text().replace(/\s+/g, ' ');
 
     expect(banner).toContain('-20.00%');
     expect(banner).toContain('R$ 100');
@@ -288,6 +294,6 @@ describe('AlertsPanel — triggered alerts', () => {
     await flushPromises();
 
     expect(network.calls).toContain('/api/alerts/dismiss/{triggeredAlertId}');
-    expect(wrapper.find('.triggered-banner').exists()).toBe(false);
+    expect(wrapper.find('.db-triggered').exists()).toBe(false);
   });
 });

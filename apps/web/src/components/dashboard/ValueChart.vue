@@ -28,41 +28,52 @@ function build(): void {
   chart.value = createChart(container, {
     width: container.clientWidth || 800,
     height: container.clientHeight || 320,
-    layout: { background: { color: 'transparent' }, textColor: '#94a3b8' },
-    grid: {
-      vertLines: { color: 'rgba(45,55,72,0.5)' },
-      horzLines: { color: 'rgba(45,55,72,0.5)' },
+    layout: {
+      background: { color: 'transparent' },
+      textColor: '#6b7a92',
+      fontFamily: 'Inter, system-ui, sans-serif',
+      fontSize: 12,
     },
-    crosshair: { mode: CrosshairMode.Normal },
-    rightPriceScale: { borderColor: 'rgba(45,55,72,0.5)' },
+    grid: {
+      vertLines: { color: 'rgba(36,48,71,0.45)' },
+      horzLines: { color: 'rgba(36,48,71,0.45)' },
+    },
+    crosshair: {
+      mode: CrosshairMode.Normal,
+      vertLine: { color: '#44557a', labelBackgroundColor: '#1f2a44' },
+      horzLine: { color: '#44557a', labelBackgroundColor: '#1f2a44' },
+    },
+    rightPriceScale: { borderColor: 'rgba(36,48,71,0.8)' },
     timeScale: {
-      borderColor: 'rgba(45,55,72,0.5)',
+      borderColor: 'rgba(36,48,71,0.8)',
       timeVisible: true,
       secondsVisible: false,
       barSpacing: 8,
-      minBarSpacing: 4,
+      minBarSpacing: 3,
       fixRightEdge: true,
-      rightOffset: 5,
+      rightOffset: 4,
     },
   });
 
   candleSeries.value = chart.value.addSeries(CandlestickSeries, {
-    upColor: '#22c55e',
-    downColor: '#ef4444',
-    borderUpColor: '#22c55e',
-    borderDownColor: '#ef4444',
-    wickUpColor: '#22c55e',
-    wickDownColor: '#ef4444',
+    upColor: '#34d399',
+    downColor: '#f87171',
+    borderUpColor: '#34d399',
+    borderDownColor: '#f87171',
+    wickUpColor: '#34d399',
+    wickDownColor: '#f87171',
     priceLineVisible: false,
     lastValueVisible: true,
+    priceFormat: { type: 'price', precision: 0, minMove: 1 },
   });
 
   projectionSeries.value = chart.value.addSeries(LineSeries, {
-    color: 'rgba(0, 217, 255, 0.85)',
+    color: 'rgba(96, 165, 250, 0.9)',
     lineWidth: 2,
     lineStyle: LineStyle.Dashed,
     visible: false,
     priceLineVisible: false,
+    lastValueVisible: false,
     crosshairMarkerVisible: true,
   });
 

@@ -11,6 +11,8 @@ import AllocationPanel from '../components/dashboard/AllocationPanel.vue';
 import AssetChartsSection from '../components/dashboard/AssetChartsSection.vue';
 import CashPanel from '../components/dashboard/CashPanel.vue';
 import MetricCards from '../components/dashboard/MetricCards.vue';
+import PriceNotice from '../components/dashboard/PriceNotice.vue';
+import UiIcon from '../components/ui/UiIcon.vue';
 import PlByAssetChart from '../components/dashboard/PlByAssetChart.vue';
 import PositionsTable from '../components/dashboard/PositionsTable.vue';
 import TradeHistoryTable from '../components/dashboard/TradeHistoryTable.vue';
@@ -54,165 +56,90 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="dashboard-page">
-    <PageHeader title="Holdings" subtitle="Cash, positions, trades and alerts in one view" />
+    <PageHeader title="Holdings" subtitle="Cash, positions, trades and alerts in one view">
+      <template v-if="store.tab === 'dashboard'" #actions>
+        <span class="db-ccy-label">Show figures in</span>
+        <div class="ui-seg cards-seg" role="group" aria-label="Currency for the cards">
+          <button
+            v-for="c in ['USD', 'BRL'] as const"
+            :key="c"
+            type="button"
+            :class="{ on: store.cardsCurrency === c }"
+            :aria-pressed="store.cardsCurrency === c"
+            @click="store.cardsCurrency = c"
+          >
+            {{ c === 'USD' ? 'US$' : 'R$' }}
+          </button>
+        </div>
+      </template>
+    </PageHeader>
 
-    <template v-if="store.tab === 'dashboard'">
-      <div v-if="store.staleWarning" class="banner-warning">⚠️ {{ store.staleWarning }}</div>
-      <div v-if="store.priceError" class="banner-error">🚫 {{ store.priceError }}</div>
+    <div v-if="store.tab === 'dashboard'" class="db-stack-page">
+      <PriceNotice />
 
       <MetricCards />
 
-      <div class="content-grid">
-        <div class="card card-chart">
-          <div class="card-header">
-            <div class="card-title"><span class="card-icon">📈</span>Portfolio Value Over Time</div>
-            <div class="chart-controls">
-              <div class="chart-group chart-series-group">
-                <button class="chip" :class="{ active: store.activeSeries === 'all' }" @click="store.setMetric('all')">
-                  All
-                </button>
-                <button class="chip" :class="{ active: store.activeSeries === 'value' }" @click="store.setMetric('value')">
-                  Value
-                </button>
-                <button class="chip" :class="{ active: store.activeSeries === 'pnl' }" @click="store.setMetric('pnl')">
-                  P/L
-                </button>
-              </div>
-              <div class="chart-group chart-projection-group">
+      <div class="db-row db-row-main">
+        <section class="db-card">
+          <header class="db-card-head">
+            <h2 class="db-card-title">Portfolio value</h2>
+            <div class="db-card-actions">
+              <div class="ui-seg" role="group" aria-label="Series">
                 <button
-                  class="chip"
-                  title="Toggle trend projection"
-                  :class="{ active: store.projectionEnabled }"
-                  @click="store.toggleProjection()"
+                  v-for="s in [
+                    ['all', 'All'],
+                    ['value', 'Value'],
+                    ['pnl', 'P/L'],
+                  ] as const"
+                  :key="s[0]"
+                  type="button"
+                  :class="{ on: store.activeSeries === s[0] }"
+                  :aria-pressed="store.activeSeries === s[0]"
+                  @click="store.setMetric(s[0])"
                 >
-                  Projection
+                  {{ s[1] }}
                 </button>
               </div>
+              <button
+                type="button"
+                class="ui-btn ui-btn-ghost ui-btn-sm"
+                title="Show the trend projection"
+                :aria-pressed="store.projectionEnabled"
+                @click="store.toggleProjection()"
+              >
+                <UiIcon name="trend" />Projection
+              </button>
             </div>
-          </div>
-          <div class="chart-container chart-container-large">
-            <ValueChart />
-          </div>
-        </div>
+          </header>
+          <div class="db-value-chart"><ValueChart /></div>
+        </section>
 
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title"><span class="card-icon">🥧</span>Asset Allocation</div>
-            <div style="margin-left: auto; display: flex; gap: 6px; align-items: center">
-              <div class="alloc-seg" role="tablist" aria-label="Allocation view">
-                <button
-                  class="alloc-seg-btn"
-                  :class="{ active: store.allocationShowCash }"
-                  role="tab"
-                  @click="store.setAllocationMode('withCash')"
-                >
-                  With Cash
-                </button>
-                <button
-                  class="alloc-seg-btn"
-                  :class="{ active: !store.allocationShowCash }"
-                  role="tab"
-                  @click="store.setAllocationMode('investments')"
-                >
-                  Investments
-                </button>
-              </div>
-            </div>
-          </div>
-          <AllocationPanel />
-        </div>
+        <AllocationPanel />
       </div>
 
-      <div class="stats-grid">
-        <div class="card">
-          <div class="card-header">
-            <div class="card-title"><span class="card-icon">💰</span>Profit/Loss by Asset</div>
-          </div>
-          <PlByAssetChart />
-        </div>
-      </div>
+      <PlByAssetChart />
 
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title"><span class="card-icon">➕</span>Add New Trade</div>
-        </div>
+      <PositionsTable />
+
+      <div class="db-row db-row-half">
         <AddTradeForm />
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title"><span class="card-icon">💵</span>Cash Positions</div>
-        </div>
         <CashPanel />
       </div>
 
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title"><span class="card-icon">💼</span>Current Positions</div>
-        </div>
-        <PositionsTable />
-      </div>
-
-      <div class="card">
-        <div class="card-header">
-          <div class="card-title"><span class="card-icon">📜</span>Trade History</div>
-        </div>
-        <TradeHistoryTable />
-      </div>
+      <TradeHistoryTable />
 
       <AlertsPanel />
-    </template>
+    </div>
 
     <div v-show="store.tab === 'assetCharts'" class="card">
       <AssetChartsSection />
     </div>
 
-    <div class="toast-host">
-      <div v-for="toast in toasts" :key="toast.id" class="toast" :class="toast.kind">{{ toast.text }}</div>
+    <div class="ui-toast-host" aria-live="polite">
+      <div v-for="toast in toasts" :key="toast.id" class="ui-toast toast" :class="toast.kind" role="status">
+        <UiIcon :name="toast.kind === 'error' ? 'alert' : 'check'" />
+        <span>{{ toast.text }}</span>
+      </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.banner-warning {
-  color: #b45309;
-  background: #fffbeb;
-  padding: 12px;
-  font-weight: 600;
-  font-size: 1em;
-  border-bottom: 1px solid #fbbf24;
-}
-.banner-error {
-  color: #ef4444;
-  background: #fff0f0;
-  padding: 12px;
-  font-weight: 700;
-  font-size: 1.1em;
-  border-bottom: 2px solid #ef4444;
-}
-.toast-host {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  z-index: 50;
-}
-.toast {
-  padding: 12px 16px;
-  border-radius: 8px;
-  font-size: 14px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-}
-.toast.success {
-  background: #14532d;
-  color: #dcfce7;
-  border: 1px solid #22c55e;
-}
-.toast.error {
-  background: #450a0a;
-  color: #fee2e2;
-  border: 1px solid #ef4444;
-}
-</style>

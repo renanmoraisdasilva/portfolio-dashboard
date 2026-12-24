@@ -2,6 +2,7 @@
 import { RouterView } from 'vue-router';
 import AppNav from './components/AppNav.vue';
 import SettingsModal from './components/dashboard/SettingsModal.vue';
+import UiIcon from './components/ui/UiIcon.vue';
 import { useDashboardStore } from './stores/dashboard';
 
 const store = useDashboardStore();
@@ -18,13 +19,13 @@ const store = useDashboardStore();
       <div class="app-header-actions">
         <AppNav />
         <button
-          class="btn"
+          type="button"
+          class="ui-icon-btn app-settings"
           title="Settings & Tools"
           aria-label="Settings & Tools"
-          style="font-size: 20px; padding: 7px 13px; line-height: 1"
           @click="store.settingsOpen = true"
         >
-          ⚙
+          <UiIcon name="gear" />
         </button>
       </div>
     </header>

@@ -291,3 +291,515 @@
 .neutral {
   color: var(--text-muted);
 }
+
+/* ============================================================================
+ * The modern design system: `ui-*`
+ *
+ * One set of controls for every page to move to. The Holdings page uses it
+ * today; Analytics and Simulation still use `.btn` / `.chip` above, which stay
+ * untouched so those pages do not change until they are redesigned.
+ *
+ * Global, like `.modal`, because the dialogs are mounted by the shell
+ * (`App.vue`) and sit inside no page root.
+ * ========================================================================== */
+
+/* ---- Buttons ---- */
+.ui-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  font:
+    600 14px/1 'Inter',
+    system-ui,
+    sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  text-decoration: none;
+  transition:
+    background 0.12s,
+    border-color 0.12s,
+    color 0.12s;
+}
+.ui-btn svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.ui-btn:focus-visible,
+.ui-icon-btn:focus-visible,
+.ui-seg button:focus-visible {
+  outline: none;
+  box-shadow: var(--ui-ring);
+}
+.ui-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ui-btn-sm {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.ui-btn-primary {
+  background: var(--ui-accent);
+  color: #fff;
+}
+.ui-btn-primary:hover:not(:disabled) {
+  background: var(--ui-accent-hover);
+}
+.ui-btn-secondary {
+  background: var(--ui-surface-2);
+  border-color: var(--ui-border-strong);
+  color: var(--ui-ink);
+}
+.ui-btn-secondary:hover:not(:disabled) {
+  background: var(--ui-surface-3);
+}
+.ui-btn-ghost {
+  background: transparent;
+  color: var(--ui-ink-2);
+}
+.ui-btn-ghost:hover:not(:disabled) {
+  background: var(--ui-surface-2);
+  color: var(--ui-ink);
+}
+.ui-btn-ghost[aria-pressed='true'] {
+  background: var(--ui-surface-2);
+  color: var(--ui-ink);
+  box-shadow: inset 0 0 0 1px var(--ui-border-strong);
+}
+.ui-btn-danger {
+  background: var(--ui-danger);
+  color: #fff;
+}
+.ui-btn-danger:hover:not(:disabled) {
+  background: var(--ui-danger-hover);
+}
+
+.ui-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--ui-muted);
+  cursor: pointer;
+}
+.ui-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+.ui-icon-btn:hover:not(:disabled) {
+  background: var(--ui-surface-3);
+  color: var(--ui-ink);
+}
+.ui-icon-btn.danger:hover:not(:disabled) {
+  background: var(--ui-danger-soft);
+  color: var(--ui-down);
+}
+.ui-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* ---- Segmented control: every two-to-four-way toggle ---- */
+.ui-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--ui-inset);
+  border: 1px solid var(--ui-border);
+  border-radius: 10px;
+}
+.ui-seg button {
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--ui-ink-2);
+  font:
+    600 13px 'Inter',
+    system-ui,
+    sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ui-seg button:hover:not(.on):not(:disabled) {
+  color: var(--ui-ink);
+}
+.ui-seg button.on {
+  background: var(--ui-surface-3);
+  color: var(--ui-ink);
+  box-shadow: inset 0 0 0 1px var(--ui-border-strong);
+}
+.ui-seg button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.ui-seg.buy-sell button.on.buy {
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--ui-up);
+  box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.35);
+}
+.ui-seg.buy-sell button.on.sell {
+  background: var(--ui-danger-soft);
+  color: var(--ui-down);
+  box-shadow: inset 0 0 0 1px rgba(248, 113, 113, 0.35);
+}
+
+/* ---- Fields ---- */
+.ui-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.ui-label {
+  color: var(--ui-ink-2);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+.ui-help {
+  color: var(--ui-muted);
+  font-size: 12px;
+  margin: 0;
+}
+.ui-input,
+.ui-select {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--ui-inset);
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius-sm);
+  color: var(--ui-ink);
+  font:
+    400 14px 'Inter',
+    system-ui,
+    sans-serif;
+  box-shadow: none;
+}
+.ui-select {
+  appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7a92' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+}
+.ui-input::placeholder {
+  color: var(--ui-muted);
+}
+.ui-input:hover,
+.ui-select:hover {
+  border-color: #44557a;
+}
+.ui-input:focus,
+.ui-select:focus {
+  outline: none;
+  border-color: var(--ui-accent);
+  box-shadow: var(--ui-ring);
+}
+.ui-affix {
+  position: relative;
+}
+.ui-affix > span {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ui-muted);
+  font-size: 13px;
+  pointer-events: none;
+}
+.ui-affix > .ui-input {
+  padding-left: 46px;
+}
+.ui-range {
+  width: 100%;
+  accent-color: var(--ui-accent);
+}
+
+/* ---- Badges, notices, empty states ---- */
+.ui-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ui-badge.buy {
+  background: rgba(52, 211, 153, 0.12);
+  color: var(--ui-up);
+}
+.ui-badge.sell {
+  background: var(--ui-danger-soft);
+  color: var(--ui-down);
+}
+.ui-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 16px;
+  border: 1px solid rgba(251, 191, 36, 0.25);
+  border-radius: var(--ui-radius);
+  background: rgba(251, 191, 36, 0.06);
+  color: #fde68a;
+  font-size: 13px;
+}
+.ui-notice > svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 1px;
+  color: var(--ui-warn);
+}
+.ui-notice b {
+  color: #fef3c7;
+  font-weight: 600;
+}
+.ui-notice.danger {
+  border-color: rgba(248, 113, 113, 0.35);
+  background: var(--ui-danger-soft);
+  color: #fecaca;
+}
+.ui-notice.danger > svg {
+  color: var(--ui-down);
+}
+.ui-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 32px 16px;
+  color: var(--ui-muted);
+  font-size: 13px;
+  text-align: center;
+}
+.ui-empty svg {
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
+  color: var(--ui-border-strong);
+}
+.ui-empty b {
+  color: var(--ui-ink-2);
+  font-weight: 600;
+}
+
+/* ---- Dialog: every confirmation and the settings panel ---- */
+.ui-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(4, 7, 14, 0.72);
+  backdrop-filter: blur(3px);
+  animation: ui-fade 0.12s ease-out;
+}
+.ui-dialog {
+  width: min(460px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius-lg);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  color: var(--ui-ink);
+  text-align: left;
+  animation: ui-pop 0.14s ease-out;
+}
+@keyframes ui-fade {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ui-pop {
+  from {
+    transform: translateY(6px) scale(0.98);
+    opacity: 0;
+  }
+}
+.ui-dialog-body {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  gap: 16px;
+  padding: 24px 24px 16px;
+}
+.ui-dialog-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--ui-danger-soft);
+  color: var(--ui-down);
+}
+.ui-dialog-icon.info {
+  background: var(--ui-accent-soft);
+  color: #93c5fd;
+}
+.ui-dialog-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.ui-dialog-title {
+  margin: 2px 0 6px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.ui-dialog-text {
+  margin: 0;
+  color: var(--ui-ink-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.ui-dialog-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  background: var(--ui-inset);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.ui-dialog-details dt {
+  color: var(--ui-muted);
+}
+.ui-dialog-details dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.ui-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 24px 20px;
+}
+.ui-tool {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius);
+}
+.ui-tool-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ui-tool-sub {
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.ui-tool > :last-child {
+  margin-left: auto;
+  flex: none;
+}
+
+/* ---- Toasts ---- */
+.ui-toast-host {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 1100;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+.ui-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 48px));
+  padding: 12px 16px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border-strong);
+  border-left: 3px solid var(--ui-up);
+  border-radius: var(--ui-radius);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  color: var(--ui-ink);
+  font-size: 14px;
+  /* A rejected backup is reported one problem per line. */
+  white-space: pre-line;
+  pointer-events: auto;
+  animation: ui-pop 0.16s ease-out;
+}
+.ui-toast svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin-top: 1px;
+  color: var(--ui-up);
+}
+.ui-toast.error {
+  border-left-color: var(--ui-down);
+}
+.ui-toast.error svg {
+  color: var(--ui-down);
+}
+
+@media (max-width: 800px) {
+  /* On a phone the dialog is a sheet at the bottom, with full-width buttons in thumb reach. */
+  .ui-dialog-backdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .ui-dialog {
+    width: 100%;
+    max-height: 90vh;
+    border-bottom: 0;
+    border-radius: var(--ui-radius-lg) var(--ui-radius-lg) 0 0;
+  }
+  .ui-dialog-body {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 20px 20px 12px;
+  }
+  .ui-dialog-actions {
+    flex-direction: column-reverse;
+    padding: 8px 20px calc(20px + env(safe-area-inset-bottom));
+  }
+  .ui-dialog-actions .ui-btn {
+    width: 100%;
+    height: 44px;
+  }
+  .ui-tool {
+    flex-wrap: wrap;
+  }
+  .ui-tool > :last-child {
+    width: 100%;
+    margin-left: 0;
+  }
+  .ui-toast-host {
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    align-items: stretch;
+  }
+  .ui-toast {
+    max-width: none;
+  }
+}

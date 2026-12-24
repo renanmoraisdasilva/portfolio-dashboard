@@ -2,6 +2,9 @@
 import { computed, ref } from 'vue';
 import { useDashboardStore } from '../../stores/dashboard';
 import { useToast } from '../../composables/useToast';
+import ConfirmDialog from '../ui/ConfirmDialog.vue';
+import UiIcon from '../ui/UiIcon.vue';
+import { assetColor } from './assetColors';
 
 const store = useDashboardStore();
 const { show } = useToast();
@@ -52,11 +55,20 @@ async function create(): Promise<void> {
   condition.value = 'below';
 }
 
-async function remove(id: string): Promise<void> {
-  if (!window.confirm('Are you sure you want to delete this alert?')) return;
-  const message = await store.deleteAlert(id);
+type AlertRow = (typeof store.alertRows)[number];
+const pendingAlert = ref<AlertRow | null>(null);
+
+async function remove(): Promise<void> {
+  const row = pendingAlert.value;
+  pendingAlert.value = null;
+  if (!row) return;
+  const message = await store.deleteAlert(row.id);
   if (message) show(message, 'error');
+  else show('Alert deleted');
 }
+
+const colorOf = (symbol: string): string => assetColor(symbol, store.symbolDetails);
+const assetName = (symbol: string): string => store.symbolDetails[symbol]?.name ?? '';
 
 async function dismiss(id: string): Promise<void> {
   const message = await store.dismissAlert(id);
@@ -65,134 +77,125 @@ async function dismiss(id: string): Promise<void> {
 </script>
 
 <template>
-  <div v-if="store.triggeredRows.length > 0" class="triggered-banner">
-    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px">
-      <div style="flex: 1">
-        <h3 style="margin: 0 0 8px; color: #ef4444; font-size: 16px; display: flex; align-items: center; gap: 8px">
-          <span>⚠️</span><span>Active Price Alerts</span>
-        </h3>
-        <div style="display: grid; gap: 8px">
+  <section class="db-card">
+    <header class="db-card-head">
+      <h2 class="db-card-title">Price alerts</h2>
+      <span class="db-card-hint">Notified on your phone through ntfy</span>
+    </header>
+
+    <div v-if="store.triggeredRows.length > 0" class="db-card-body db-triggered">
+      <div class="ui-notice danger" role="alert">
+        <UiIcon name="bell" />
+        <div class="db-triggered-list">
+          <b>Triggered</b>
           <div v-for="row in store.triggeredRows" :key="row.id" class="alert-item">
             <div class="alert-item-info">
-              <strong>{{ row.symbol }}</strong> -
-              <span style="color: var(--text-secondary)">{{ row.priceText }}</span>
-              <br />
-              <span style="font-size: 14px; color: var(--text-muted)">{{ row.details }} • Triggered: {{ row.triggeredAt }}</span>
+              <strong>{{ row.symbol }}</strong> · {{ row.priceText }}
+              <span class="db-sub">{{ row.details }} · Triggered {{ row.triggeredAt }}</span>
             </div>
-            <button class="alert-item-close" @click="dismiss(row.id)">Dismiss</button>
+            <button type="button" class="ui-btn ui-btn-secondary ui-btn-sm" @click="dismiss(row.id)">Dismiss</button>
           </div>
         </div>
       </div>
     </div>
-  </div>
 
-  <div class="alerts-inner-pad" style="padding: 16px">
-    <div
-      class="alerts-form-pad"
-      style="
-        margin-bottom: 20px;
-        padding: 16px;
-        background: var(--bg-tertiary);
-        border-radius: 8px;
-        border: 1px solid var(--border);
-      "
-    >
-      <h3 style="margin-bottom: 14px; font-size: 17px">Create New Alert</h3>
-      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 12px">
-        <div>
-          <label class="field-label">Asset</label>
-          <select v-model="symbol" class="field-control">
-            <option value="">Select asset...</option>
-            <option v-for="s in store.symbolList" :key="s" :value="s">{{ s }}</option>
+    <div class="db-card-body">
+      <div class="db-cols cols-alert" :class="{ 'with-reference': isPercentage }">
+        <div class="ui-field">
+          <label for="alert-asset" class="ui-label">Asset</label>
+          <select id="alert-asset" v-model="symbol" class="ui-select">
+            <option value="">Choose an asset…</option>
+            <option v-for="s in store.symbolList" :key="s" :value="s">
+              {{ assetName(s) ? `${s} · ${assetName(s)}` : s }}
+            </option>
           </select>
         </div>
-        <div>
-          <label class="field-label">Alert Type</label>
-          <select v-model="alertType" class="field-control">
-            <option value="value">Price Value</option>
-            <option value="percentage">Percentage Change</option>
+        <div class="ui-field">
+          <label for="alert-type" class="ui-label">Type</label>
+          <select id="alert-type" v-model="alertType" class="ui-select">
+            <option value="value">Price</option>
+            <option value="percentage">% change</option>
           </select>
         </div>
-        <div>
-          <label class="field-label">Condition</label>
-          <select v-model="condition" class="field-control">
-            <option value="below">Falls Below</option>
-            <option value="above">Rises Above</option>
+        <div class="ui-field">
+          <label for="alert-condition" class="ui-label">Condition</label>
+          <select id="alert-condition" v-model="condition" class="ui-select">
+            <option value="below">Falls below</option>
+            <option value="above">Rises above</option>
           </select>
         </div>
-        <div>
-          <label class="field-label">{{ thresholdLabel }}</label>
-          <input v-model="threshold" type="number" class="field-control" placeholder="e.g., 50000 or 10" step="0.01" />
+        <div class="ui-field">
+          <label for="alert-threshold" class="ui-label">{{ thresholdLabel }}</label>
+          <input
+            id="alert-threshold"
+            v-model="threshold"
+            type="number"
+            class="ui-input num"
+            inputmode="decimal"
+            placeholder="e.g., 50000 or 10"
+            step="0.01"
+          />
         </div>
-        <div v-if="isPercentage">
-          <label class="field-label">Reference Price</label>
-          <input v-model="referencePrice" type="number" class="field-control" placeholder="e.g., 50000" step="0.01" />
-          <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px">
-            The baseline price to calculate percentage change from
-          </p>
+        <div v-if="isPercentage" class="ui-field">
+          <label for="alert-reference" class="ui-label">Reference price</label>
+          <input
+            id="alert-reference"
+            v-model="referencePrice"
+            type="number"
+            class="ui-input num"
+            inputmode="decimal"
+            placeholder="e.g., 50000"
+            step="0.01"
+            aria-describedby="alert-reference-help"
+          />
         </div>
+        <button type="button" class="ui-btn ui-btn-primary db-entry-submit" @click="create">Create alert</button>
       </div>
-      <button class="btn btn-primary" style="width: 100%; padding: 10px; font-weight: 600" @click="create">Create Alert</button>
+      <p v-if="isPercentage" id="alert-reference-help" class="ui-help db-alert-help">
+        The percentage change is measured from the reference price.
+      </p>
     </div>
 
-    <div style="margin-bottom: 16px">
-      <h3 style="margin-bottom: 14px; font-size: 17px">Active Alerts</h3>
-      <div style="display: grid; gap: 12px">
-        <p v-if="store.alertRows.length === 0" style="color: var(--text-muted); text-align: center; padding: 20px">
-          No alerts configured yet.
-        </p>
-        <div
-          v-for="row in store.alertRows"
-          :key="row.id"
-          style="
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            padding: 12px;
-            background: var(--bg-tertiary);
-            border-radius: 8px;
-            border: 1px solid var(--border);
-          "
+    <div class="db-divider db-divider-flush"></div>
+    <div v-if="store.alertRows.length === 0" class="ui-empty">
+      <UiIcon name="bell" />
+      <b>No alerts configured yet.</b>Create one above to be notified when a price crosses a threshold.
+    </div>
+    <ul v-else class="db-alert-list">
+      <li v-for="row in store.alertRows" :key="row.id" class="db-alert-row">
+        <div class="db-asset">
+          <i class="db-dot" :style="{ background: colorOf(row.symbol) }"></i>
+          <span>{{ row.symbol }}</span>
+        </div>
+        <span class="db-alert-label">{{ row.label }}</span>
+        <span class="ui-badge" :class="row.isActive ? 'buy' : 'db-badge-muted'">{{ row.isActive ? 'Active' : 'Inactive' }}</span>
+        <button
+          type="button"
+          class="ui-icon-btn danger"
+          :aria-label="`Delete the ${row.symbol} alert`"
+          title="Delete"
+          @click="pendingAlert = row"
         >
-          <div style="flex: 1">
-            <strong style="font-size: 16px; color: var(--text-primary)">{{ row.symbol }}</strong>
-            <span style="margin-left: 12px; color: var(--text-secondary); font-size: 14px">{{ row.label }}</span>
-            <span style="margin-left: 12px; color: var(--text-muted); font-size: 14px"
-              >Active: {{ row.isActive ? '✓' : '✗' }}</span
-            >
-          </div>
-          <button class="btn btn-danger" style="padding: 6px 12px; font-size: 14px" @click="remove(row.id)">Delete</button>
-        </div>
-      </div>
-    </div>
-  </div>
-</template>
+          <UiIcon name="trash" />
+        </button>
+      </li>
+    </ul>
 
-<style scoped>
-.triggered-banner {
-  display: block;
-  margin-bottom: 16px;
-  padding: 14px 16px;
-  background: linear-gradient(135deg, rgba(239, 68, 68, 0.15), rgba(239, 68, 68, 0.1));
-  border: 1px solid #ef4444;
-  border-radius: 10px;
-  animation: slideDown 0.3s ease;
-}
-.field-label {
-  display: block;
-  font-size: 14px;
-  color: var(--text-secondary);
-  margin-bottom: 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-}
-.field-control {
-  width: 100%;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  font-size: 15px;
-}
-</style>
+    <ConfirmDialog
+      :open="pendingAlert !== null"
+      title="Delete this alert?"
+      message="You will no longer be notified for it. This cannot be undone."
+      :details="
+        pendingAlert
+          ? [
+              ['Asset', pendingAlert.symbol],
+              ['Alert', pendingAlert.label],
+            ]
+          : []
+      "
+      confirm-label="Delete alert"
+      @confirm="remove"
+      @cancel="pendingAlert = null"
+    />
+  </section>
+</template>

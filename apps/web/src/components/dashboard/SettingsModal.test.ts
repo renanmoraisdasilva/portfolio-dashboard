@@ -62,6 +62,13 @@ async function chooseFile(wrapper: VueWrapper, contents: string, name = 'backup.
   await flushPromises();
 }
 
+/** Choose a file, then answer the "Restore from …?" dialog. */
+async function restoreFrom(wrapper: VueWrapper, contents: string, name = 'backup.json') {
+  await chooseFile(wrapper, contents, name);
+  await button(wrapper, 'Replace my data').trigger('click');
+  await flushPromises();
+}
+
 const imports = () => network.sent.filter((s) => s.path === '/api/state/import');
 
 beforeEach(() => {
@@ -80,19 +87,22 @@ describe('SettingsModal — restoring a backup', () => {
 
   test('warns first, naming the file, and sends nothing when declined', async () => {
     const { wrapper } = await mountModal();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    vi.spyOn(window, 'confirm');
 
     await chooseFile(wrapper, VALID, 'my-backup.json');
+    const dialog = wrapper.findAll('[role="dialog"]').find((d) => d.text().includes('Restore from “'));
+    expect(dialog?.text()).toContain('my-backup.json');
+    await button(wrapper, 'Cancel').trigger('click');
+    await flushPromises();
 
-    expect(confirm.mock.calls[0][0]).toContain('my-backup.json');
+    expect(window.confirm).not.toHaveBeenCalled();
     expect(imports()).toEqual([]);
   });
 
   test('a restore sends the file, reloads, and reports success as a success', async () => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
-    await chooseFile(wrapper, VALID);
+    await restoreFrom(wrapper, VALID);
 
     expect(imports()[0].body).toEqual({ trades: [TRADE] });
     expect(network.calls).toContain('/api/trades');
@@ -101,9 +111,8 @@ describe('SettingsModal — restoring a backup', () => {
 
   test('a file that is not JSON is refused before it reaches the server', async () => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
-    await chooseFile(wrapper, '{not json');
+    await restoreFrom(wrapper, '{not json');
 
     expect(imports()).toEqual([]);
     expect(lastToast()).toMatchObject({ kind: 'error', text: 'Invalid JSON.' });
@@ -111,9 +120,8 @@ describe('SettingsModal — restoring a backup', () => {
 
   test.each(['[1,2]', '42', 'null'])('%s is not a backup', async (contents) => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
 
-    await chooseFile(wrapper, contents);
+    await restoreFrom(wrapper, contents);
 
     expect(imports()).toEqual([]);
     expect(lastToast().kind).toBe('error');
@@ -121,7 +129,6 @@ describe('SettingsModal — restoring a backup', () => {
 
   test('a rejected backup lists what is wrong with it', async () => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     stubNetwork([
       {
         match: (p, m) => p === '/api/state/import' && m === 'POST',
@@ -134,17 +141,16 @@ describe('SettingsModal — restoring a backup', () => {
       ...routes(),
     ]);
 
-    await chooseFile(wrapper, VALID);
+    await restoreFrom(wrapper, VALID);
 
     expect(lastToast()).toMatchObject({ kind: 'error', text: expect.stringContaining('trades[3]') });
   });
 
   test('a restore that never reached the server is not reported as a success', async () => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     network.offline = true;
 
-    await chooseFile(wrapper, VALID);
+    await restoreFrom(wrapper, VALID);
 
     expect(lastToast().kind).toBe('error');
     expect(lastToast().text).not.toContain('restored');
@@ -152,7 +158,6 @@ describe('SettingsModal — restoring a backup', () => {
 
   test('the same file can be chosen again after a failure', async () => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'confirm').mockReturnValue(false);
     const input = wrapper.find<HTMLInputElement>('input[type="file"]');
     const cleared = vi.fn();
     Object.defineProperty(input.element, 'value', { configurable: true, get: () => 'x', set: cleared });
@@ -206,10 +211,11 @@ describe('SettingsModal — exporting a backup', () => {
 describe('SettingsModal — deleting a trade', () => {
   test('asks first, and Cancel does nothing', async () => {
     const { store, wrapper } = await mountModal(false);
-    expect(wrapper.find('.confirm-delete').exists()).toBe(false);
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false);
 
     store.requestDeleteTrade(0);
     await wrapper.vm.$nextTick();
+    expect(wrapper.find('[role="dialog"]').text()).toContain('Delete this trade?');
     await button(wrapper, 'Cancel').trigger('click');
 
     expect(store.deleteTradeIndex).toBeNull();
@@ -222,12 +228,12 @@ describe('SettingsModal — deleting a trade', () => {
     store.requestDeleteTrade(0);
     await wrapper.vm.$nextTick();
 
-    await wrapper.find('.confirm-delete').trigger('click');
+    await button(wrapper, 'Delete trade').trigger('click');
     await flushPromises();
 
     expect(network.calls).toContain('/api/trades/{id}');
     expect(store.deleteTradeIndex).toBeNull();
-    expect(lastToast().kind).toBe('none');
+    expect(lastToast()).toMatchObject({ kind: 'success', text: 'Trade deleted' });
     expect(network.calls).toContain('/api/trades');
   });
 
@@ -244,7 +250,7 @@ describe('SettingsModal — deleting a trade', () => {
     store.requestDeleteTrade(0);
     await wrapper.vm.$nextTick();
 
-    await wrapper.find('.confirm-delete').trigger('click');
+    await button(wrapper, 'Delete trade').trigger('click');
     await flushPromises();
 
     expect(store.trades).toHaveLength(1);
@@ -256,33 +262,46 @@ describe('SettingsModal — deleting a trade', () => {
 describe('SettingsModal — test notification', () => {
   test('sends the typed message, and reports success', async () => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'prompt').mockReturnValue('hello');
+    vi.spyOn(window, 'prompt');
 
+    await button(wrapper, 'Send…').trigger('click');
+    await wrapper.find('#notify-message').setValue('hello');
     await button(wrapper, 'Send').trigger('click');
     await flushPromises();
+
+    expect(window.prompt).not.toHaveBeenCalled();
 
     expect(network.sent[0]).toMatchObject({ path: '/api/alerts/test-notify', body: { message: 'hello' } });
     expect(lastToast().kind).toBe('success');
   });
 
-  test('a failure is reported, and the button comes back', async () => {
+  test('a blank message sends the default; a failure is reported, and the button comes back', async () => {
     const { wrapper } = await mountModal();
-    vi.spyOn(window, 'prompt').mockReturnValue('');
     stubNetwork([
       { match: (p, m) => p === '/api/alerts/test-notify' && m === 'POST', status: 500, body: { error: 'ntfy is down' } },
       ...routes(),
     ]);
 
+    await button(wrapper, 'Send…').trigger('click');
+    await wrapper.find('#notify-message').setValue('  ');
     await button(wrapper, 'Send').trigger('click');
     await flushPromises();
 
+    expect(network.sent.find((x) => x.path === '/api/alerts/test-notify')?.body).toMatchObject({
+      message: 'Test notification from portfolio-dashboard',
+    });
     expect(lastToast().kind).toBe('error');
-    expect(button(wrapper, 'Send').attributes('disabled')).toBeUndefined();
+    expect(button(wrapper, 'Send…').attributes('disabled')).toBeUndefined();
   });
 
-  test('closes from its close button', async () => {
+  test('closes from its Done button, and from Escape', async () => {
     const { store, wrapper } = await mountModal();
-    await wrapper.find('.modal-close').trigger('click');
+    await button(wrapper, 'Done').trigger('click');
+    expect(store.settingsOpen).toBe(false);
+
+    store.settingsOpen = true;
+    await wrapper.vm.$nextTick();
+    await wrapper.find('[role="dialog"]').trigger('keydown', { key: 'Escape' });
     expect(store.settingsOpen).toBe(false);
   });
 });

@@ -1,7 +1,8 @@
 import { computed, ref } from 'vue';
 import type { components } from '@portfolio-dashboard/shared';
-import { formatMoney, parseMoney, type Currency } from '@portfolio-dashboard/shared';
+import { parseMoney, type Currency } from '@portfolio-dashboard/shared';
 import { ApiError, request, useApi } from './useApi';
+import { dayText, tableSigned } from './useDisplayComputeds';
 
 /**
  * Cash balances, the interest ledgers and the cash-entry log — extracted from
@@ -105,13 +106,19 @@ export function useCashflow(deps: CashflowDeps) {
     const total = cashEntriesPages.value;
     const current = Math.max(1, Math.min(cashEntriesPage.value, total || 1));
     const start = (current - 1) * CASH_ENTRIES_PAGE_SIZE;
-    return cashEntries.value.slice(start, start + CASH_ENTRIES_PAGE_SIZE).map((e) => ({
-      id: e.id ?? '',
-      date: new Date(e.ts ?? 0).toLocaleDateString('pt-BR'),
-      currency: e.currency ?? 'USD',
-      amount: formatMoney(e.amount ?? 0, e.currency === 'BRL' ? 'BRL' : 'USD'),
-      positive: (e.amount ?? 0) >= 0,
-    }));
+    return cashEntries.value.slice(start, start + CASH_ENTRIES_PAGE_SIZE).map((e) => {
+      const currency = e.currency === 'BRL' ? 'BRL' : 'USD';
+      const amount = e.amount ?? 0;
+      return {
+        id: e.id ?? '',
+        date: dayText(e.ts ?? 0),
+        currency,
+        amount: tableSigned(amount, currency),
+        amountValue: amount,
+        description: e.description ?? '',
+        positive: amount >= 0,
+      };
+    });
   });
 
   async function addCashEntry(amountText: string, date: string): Promise<string | null> {
