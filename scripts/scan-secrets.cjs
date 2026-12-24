@@ -88,14 +88,23 @@ const realDb = 'apps/api/data/portfolio.db';
 if (fs.existsSync(realDb)) {
   const Database = require('better-sqlite3');
   const db = new Database(realDb, { readonly: true });
-  const realTrades = db.prepare('SELECT COUNT(*) c FROM trades').get().c;
-  const realCash = db.prepare("SELECT ROUND(COALESCE(SUM(amount),0),2) s FROM cash WHERE currency='USD'").get().s;
-  const fixtureCash = (fixture.cashEntries || []).filter((e) => e.currency === 'USD').reduce((sum, e) => sum + e.amount, 0);
-  db.close();
-  if (realTrades === trades.length && Math.abs(realCash - fixtureCash) < 0.01) {
-    bad('fixture matches the local database', 'it looks like an export, not synthetic data');
-  } else {
-    ok('fixture differs from the local database', `${trades.length} trades vs ${realTrades}, $${fixtureCash} vs $${realCash}`);
+  // Tests can leave an empty database file behind; it has no schema to compare against.
+  let realTrades;
+  try {
+    realTrades = db.prepare('SELECT COUNT(*) c FROM trades').get().c;
+  } catch {
+    console.log('        (local database is empty or has no schema)');
+    db.close();
+  }
+  if (realTrades !== undefined) {
+    const realCash = db.prepare("SELECT ROUND(COALESCE(SUM(amount),0),2) s FROM cash WHERE currency='USD'").get().s;
+    const fixtureCash = (fixture.cashEntries || []).filter((e) => e.currency === 'USD').reduce((sum, e) => sum + e.amount, 0);
+    db.close();
+    if (realTrades === trades.length && Math.abs(realCash - fixtureCash) < 0.01) {
+      bad('fixture matches the local database', 'it looks like an export, not synthetic data');
+    } else {
+      ok('fixture differs from the local database', `${trades.length} trades vs ${realTrades}, $${fixtureCash} vs $${realCash}`);
+    }
   }
 } else {
   console.log('        (no local database to compare against)');
