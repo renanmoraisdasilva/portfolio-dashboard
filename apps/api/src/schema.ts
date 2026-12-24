@@ -10,6 +10,10 @@ export const trades = sqliteTable(
     price: real('price'),
     time: text('time').notNull(),
     cashEntryId: text('cash_entry_id'),
+    /** USD per BRL on the record's date (FU-1). Fixed once recorded; see services/fxRates.ts. */
+    fx_rate: real('fx_rate'),
+    /** Where fx_rate came from: entered | ptax | tick | snapshot | estimate | current. */
+    fx_source: text('fx_source'),
   },
   (t) => [index('idx_trades_time').on(t.time)],
 );
@@ -56,6 +60,10 @@ export const interestMonths = sqliteTable(
     currency: text('currency').notNull().default('BRL'),
     amount: real('amount'),
     created_at: integer('created_at'),
+    /** USD per BRL on the record's date (FU-1). Fixed once recorded; see services/fxRates.ts. */
+    fx_rate: real('fx_rate'),
+    /** Where fx_rate came from: entered | ptax | tick | snapshot | estimate | current. */
+    fx_source: text('fx_source'),
   },
   (t) => [uniqueIndex('idx_interest_month_currency').on(t.month, t.currency)],
 );
@@ -68,6 +76,10 @@ export const cashEntries = sqliteTable(
     amount: real('amount').notNull(),
     description: text('description').notNull().default(''),
     ts: integer('ts').notNull(),
+    /** USD per BRL on the record's date (FU-1). Fixed once recorded; see services/fxRates.ts. */
+    fx_rate: real('fx_rate'),
+    /** Where fx_rate came from: entered | ptax | tick | snapshot | estimate | current. */
+    fx_source: text('fx_source'),
   },
   (t) => [index('idx_cash_ts').on(t.ts)],
 );
@@ -125,3 +137,30 @@ export const analyticsSnapshots = sqliteTable(
   },
   (t) => [uniqueIndex('idx_analytics_snapshots_period').on(t.period)],
 );
+
+/**
+ * Daily cash benchmarks for the analytics page, fetched by the worker.
+ * `CDI`: % per business day (Banco Central SGS series 12).
+ * `TBILL`: annual yield in % (13-week US Treasury bill, Yahoo `^IRX`).
+ * Re-derivable from the sources, so it is not part of a backup.
+ */
+export const benchmarkRates = sqliteTable(
+  'benchmark_rates',
+  {
+    series: text('series').notNull(),
+    date: text('date').notNull(),
+    rate: real('rate').notNull(),
+    fetched_at: integer('fetched_at').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.series, t.date] })],
+);
+
+/**
+ * User preferences that belong with the data rather than the browser, as JSON
+ * values keyed by name (`emergencyFund`). Part of the backup.
+ */
+export const settings = sqliteTable('settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updated_at: integer('updated_at').notNull(),
+});

@@ -57,6 +57,27 @@
       "when": 1790885640910,
       "tag": "0007_wealthy_klaw",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1798115080958,
+      "tag": "0008_benchmark_rates",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798116779681,
+      "tag": "0009_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1798121159144,
+      "tag": "0010_fx_rates",
+      "breakpoints": true
     }
   ]
 }
