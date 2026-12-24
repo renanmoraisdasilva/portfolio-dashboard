@@ -164,3 +164,21 @@ describe('GET /api/portfolio/valuation', () => {
     expect(body.error).toBe('Failed to compute portfolio valuation');
   });
 });
+
+describe('the money summary (FU-1)', () => {
+  test('comes with the valuation, in both currencies, from the dated ledger', async () => {
+    stubDatabase({
+      trades: [{ ...trade(), id: 't1', time: '2026-01-05T12:00:00.000Z', cash_entry_id: null, fx_rate: 0.25 }],
+    });
+
+    const { status, body } = await requestValuation();
+
+    expect(status).toBe(200);
+    // No cash entry paid for the BTC, so its $25,000 was funded from outside; it is now worth $30,000.
+    expect(body.summary.USD).toMatchObject({ netDeposits: 25_000, market: { open: 5_000 }, unreconciled: 0 });
+    // In reais the $25,000 arrived at 0.25 (R$100.000) and is worth R$150.000 at today's 0.20.
+    expect(body.summary.BRL.netDeposits).toBeCloseTo(100_000, 6);
+    expect(body.summary.BRL.value).toBeCloseTo(150_000, 6);
+    expect(body.summary.undatedRecords).toBe(0);
+  });
+});

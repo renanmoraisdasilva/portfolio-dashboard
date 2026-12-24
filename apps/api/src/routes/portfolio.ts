@@ -2,7 +2,12 @@ import { Router, Request, Response } from 'express';
 import { all, get } from '../db';
 import { resolvePrices } from '../services/resolvedPrices';
 import { SYMBOLS } from '../config/symbols';
-import { computeValuation, computeRealizedFromSales, type ValuationInput } from '@portfolio-dashboard/shared';
+import {
+  computeMoneySummary,
+  computeValuation,
+  computeRealizedFromSales,
+  type ValuationInput,
+} from '@portfolio-dashboard/shared';
 
 export const portfolioRouter = Router();
 
@@ -45,11 +50,39 @@ portfolioRouter.get('/valuation', async (req: Request, res: Response) => {
     };
 
     const valuation = computeValuation(input);
+    // The cards: value, net deposits, market P/L and currency effect, in both currencies (FU-1).
+    const [ledgerTrades, ledgerCash, ledgerInterest] = await Promise.all([
+      all<{
+        id: string;
+        symbol: string;
+        side: string;
+        qty: number;
+        price: number | null;
+        time: string;
+        cash_entry_id: string | null;
+        fx_rate: number | null;
+      }>('SELECT id, symbol, side, qty, price, time, cash_entry_id, fx_rate FROM trades ORDER BY time ASC'),
+      all<{ id: string; currency: string; amount: number; ts: number; fx_rate: number | null }>(
+        'SELECT id, currency, amount, ts, fx_rate FROM cash ORDER BY ts ASC',
+      ),
+      all<{ month: string; currency: string; amount: number | null; fx_rate: number | null }>(
+        'SELECT month, currency, amount, fx_rate FROM interest',
+      ),
+    ]);
+    const summary = computeMoneySummary({
+      trades: ledgerTrades,
+      cash: ledgerCash,
+      interest: ledgerInterest,
+      prices,
+      rateNow: brlUsdRate,
+      symbols: SYMBOLS,
+    });
     res.json({
       ...valuation,
       brlUsdRate,
       rateSource: resolved.rateSource,
       salesCount: (trades ?? []).filter((t) => t.side === 'sell').length,
+      summary,
     });
   } catch (err) {
     console.error('Error computing portfolio valuation', err);
