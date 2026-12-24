@@ -13,6 +13,7 @@ import {
 import { all, get, runSync, getSync, transaction } from '../db';
 import { computeAndInsertHistoryPoint } from '../services/historyManager';
 import { resolvePrices } from '../services/resolvedPrices';
+import { fxRateAt, isSettlementRate, type FxRate } from '../services/fxRates';
 import { SYMBOLS } from '../config/symbols';
 
 export const tradesRouter = Router();
@@ -32,16 +33,6 @@ function getAssetCurrency(symbol: string): 'USD' | 'BRL' {
 }
 
 const { cashSourcesFor } = createSymbolClassifier(SYMBOLS);
-
-/** USD per BRL on the trade's date, or the current rate if none was recorded by then. */
-async function brlUsdRateAt(time: string): Promise<number | null> {
-  const tick = await get<{ price: number }>(
-    "SELECT price FROM price_ticks WHERE symbol = 'BRLUSD' AND ts <= ? ORDER BY ts DESC LIMIT 1",
-    [Date.parse(time)],
-  );
-  const row = tick ?? (await get<{ price: number }>("SELECT price FROM price_cache WHERE symbol = 'BRLUSD'"));
-  return row && row.price > 0 ? row.price : null;
-}
 
 interface TradeValidationError {
   status: number;
@@ -110,6 +101,7 @@ function createAutoCashEntry(
   price: number | null,
   time: string,
   settlement: { currency: string; amount: number; rate: number | null },
+  fx: FxRate | null,
 ) {
   const amount = side === 'buy' ? -settlement.amount : settlement.amount;
   const paidIn = settlement.rate === null ? '' : ` (paid in ${settlement.currency} at ${settlement.rate})`;
@@ -117,12 +109,14 @@ function createAutoCashEntry(
   const cashEntryId = randomUUID();
   const tradeTs = new Date(time).getTime();
 
-  runSync('INSERT INTO cash (id, currency, amount, description, ts) VALUES (?, ?, ?, ?, ?)', [
+  runSync('INSERT INTO cash (id, currency, amount, description, ts, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?, ?)', [
     cashEntryId,
     settlement.currency,
     amount,
     desc,
     tradeTs,
+    fx?.rate ?? null,
+    fx?.source ?? null,
   ]);
   return getSync('SELECT * FROM cash WHERE id = ?', [cashEntryId]);
 }
@@ -171,12 +165,20 @@ tradesRouter.post('/', async (req, res) => {
     // The amount actually paid, when the form knows it. Otherwise the rate on that date.
     // A sale at zero moves no cash, so it needs no rate.
     const convertsAtRate = needsRate && cashAmount === undefined && settled > 0;
-    const rate = convertsAtRate ? await brlUsdRateAt(t) : null;
+    // The rate of the trade's date (PTAX first, see fxRates.ts). A cross-currency trade settles at it
+    // unless the form sent the amount actually paid, whose rate is then the one recorded.
+    const dated = await fxRateAt(Date.parse(t));
+    // Dating the trade may use an estimate; converting its cash may not (see isSettlementRate).
+    const rate = convertsAtRate && isSettlementRate(dated, Date.parse(t)) ? dated.rate : null;
     if (convertsAtRate && rate === null) {
-      return res.status(409).json({ error: `No BRL/USD rate is available to settle ${symbol} in ${currency}` });
+      return res.status(409).json({
+        error: `No BRL/USD rate is available near ${t.slice(0, 10)} to settle ${symbol} in ${currency}. Enter the amount actually paid instead.`,
+      });
     }
     const amount = needsRate && settled > 0 ? (cashAmount ?? settled / (rate as number)) : settled;
     const paidAt = needsRate && settled > 0 ? (rate ?? +(settled / amount).toFixed(6)) : null;
+    const fx: FxRate | null =
+      needsRate && settled > 0 && cashAmount !== undefined ? { rate: paidAt as number, source: 'entered' } : dated;
 
     if (side === 'buy') {
       const entries = await all<{ amount: number; ts: number | null }>('SELECT amount, ts FROM cash WHERE currency = ?', [
@@ -191,17 +193,12 @@ tradesRouter.post('/', async (req, res) => {
     }
 
     const { trade: row, cashEntry } = transaction(() => {
-      const cashEntry = createAutoCashEntry(symbol, side, qty, price, t, { currency, amount, rate: paidAt });
+      const cashEntry = createAutoCashEntry(symbol, side, qty, price, t, { currency, amount, rate: paidAt }, fx);
 
-      runSync('INSERT INTO trades (id, symbol, side, qty, price, time, cash_entry_id) VALUES (?, ?, ?, ?, ?, ?, ?)', [
-        id,
-        symbol,
-        side,
-        qty,
-        price ?? null,
-        t,
-        cashEntry?.id ?? null,
-      ]);
+      runSync(
+        'INSERT INTO trades (id, symbol, side, qty, price, time, cash_entry_id, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        [id, symbol, side, qty, price ?? null, t, cashEntry?.id ?? null, fx?.rate ?? null, fx?.source ?? null],
+      );
       return { trade: getSync('SELECT * FROM trades WHERE id = ?', [id]), cashEntry };
     });
 

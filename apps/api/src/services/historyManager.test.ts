@@ -116,22 +116,28 @@ describe('recomputeHistoryAt – result shape', () => {
     expect(result.brlusd_rate).toBeCloseTo(0.19);
   });
 
-  test('interest amounts are summed per currency and reduce investedNet', async () => {
+  test("i is net deposits at the rate of each one's day, less the interest the cash contains (FU-1)", async () => {
     const ts = Date.now();
-    const brlusd = 0.2;
-
     mockedDb.all.mockImplementation((sql: string) => {
       if (sql.includes('FROM trades')) return Promise.resolve([]);
-      if (sql.includes('FROM price_ticks')) return Promise.resolve([tick('BRLUSD', brlusd)]);
-      if (sql.includes("currency = 'BRL'")) return Promise.resolve([{ amount: 1000 }, { amount: 500 }]);
-      if (sql.includes("currency = 'USD'")) return Promise.resolve([{ amount: 200 }]);
+      if (sql.includes('FROM price_ticks')) return Promise.resolve([tick('BRLUSD', 0.2)]);
+      // R$10.000 deposited when the real was at 0.25; R$1.500 of it was interest, booked at 0.20.
+      if (sql.includes('FROM cash'))
+        return Promise.resolve([{ id: 'd', currency: 'BRL', amount: 10_000, ts: ts - 1000, fx_rate: 0.25 }]);
+      if (sql.includes('FROM interest'))
+        return Promise.resolve([{ month: '2026-01', currency: 'BRL', amount: 1_500, fx_rate: 0.2 }]);
       return Promise.resolve([]);
     });
-    mockedDb.get.mockResolvedValue(undefined);
+    mockedDb.get.mockImplementation((sql: string) =>
+      sql.includes('FROM cash') ? Promise.resolve({ cashReais: 10_000, cashDollars: 0 }) : Promise.resolve(undefined),
+    );
 
-    const withInterest = await recomputeHistoryAt(ts);
+    const point = await recomputeHistoryAt(ts);
 
-    expect(withInterest.i).toBeCloseTo(-(1500 * brlusd + 200), 8);
+    // Not 10,000 × today's 0.20: the deposit keeps its own day's rate.
+    expect(point.i).toBeCloseTo(10_000 * 0.25 - 1_500 * 0.2, 8);
+    expect(point.v).toBeCloseTo(10_000 * 0.2, 8);
+    expect(point.p).toBeCloseTo(point.v - point.i, 8);
   });
 });
 
@@ -141,10 +147,12 @@ describe('recomputeHistoryAt – trade cutoff', () => {
     const cutoff = new Date(ts).toISOString();
 
     mockedDb.all.mockImplementation((sql: string, params?: any[]) => {
-      if (sql.includes('FROM trades')) {
+      // The valuation's query is cut off at the snapshot's time; the ledger is read whole and cut in memory.
+      if (sql.includes('FROM trades') && sql.includes('time <=')) {
         expect(params).toContain(cutoff);
         return Promise.resolve([]);
       }
+      if (sql.includes('FROM trades')) return Promise.resolve([]);
       if (sql.includes('FROM price_ticks')) return Promise.resolve([tick('BRLUSD', 0.2)]);
       if (sql.includes('FROM interest')) return Promise.resolve([]);
       return Promise.resolve([]);

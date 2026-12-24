@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { computeRealizedFromSales, computeValuation } from '@portfolio-dashboard/shared';
+import { computeRealizedFromSales, computeValuation, netDepositsAt, readLedgerFlows } from '@portfolio-dashboard/shared';
 import { SYMBOLS } from '../config/symbols';
 import { all, get, run } from '../db';
 import { refreshPrices } from './priceFetcher';
@@ -14,6 +14,60 @@ function requireBrlRate(rate: number | undefined, trades: Array<{ symbol: string
   const holdsBrl = brlAmounts.some((amount) => amount !== 0) || trades.some((t) => SYMBOLS[t.symbol]?.denominatedInBRL);
   if (holdsBrl) throw new Error('Missing BRL/USD rate; skipping history point');
   return null;
+}
+
+export interface LedgerRecords {
+  trades: Array<{
+    id: string;
+    symbol: string;
+    side: string;
+    qty: number;
+    price: number | null;
+    time: string;
+    cash_entry_id: string | null;
+    fx_rate: number | null;
+  }>;
+  cash: Array<{ id: string; currency: string; amount: number; ts: number; fx_rate: number | null }>;
+  interest: Array<{ month: string; currency: string; amount: number | null; fx_rate: number | null; created_at: number | null }>;
+}
+
+export async function loadLedgerRecords(): Promise<LedgerRecords> {
+  const [trades, cash, interest] = await Promise.all([
+    all<LedgerRecords['trades'][number]>(
+      'SELECT id, symbol, side, qty, price, time, cash_entry_id, fx_rate FROM trades ORDER BY time ASC',
+    ),
+    all<LedgerRecords['cash'][number]>('SELECT id, currency, amount, ts, fx_rate FROM cash ORDER BY ts ASC'),
+    all<LedgerRecords['interest'][number]>('SELECT month, currency, amount, fx_rate, created_at FROM interest'),
+  ]);
+  return { trades, cash, interest };
+}
+
+/**
+ * Net deposits in US$ as of `asOf`: the records that existed by then, read the same way the
+ * dashboard cards and the analytics read them (readLedgerFlows), so a snapshot's `i` agrees
+ * with both. Interest counts once it was recorded, as `recomputeHistoryAt` always has.
+ */
+export function netDepositsFromRecords(
+  records: LedgerRecords,
+  prices: Record<string, number>,
+  rateFallback: number,
+  asOf: number,
+): number {
+  const cutoff = new Date(asOf).toISOString();
+  const { deposits } = readLedgerFlows({
+    trades: records.trades.filter((t) => t.time <= cutoff),
+    cash: records.cash.filter((c) => c.ts <= asOf),
+    interest: records.interest.filter((m) => m.created_at == null || m.created_at <= asOf),
+    prices,
+    symbols: SYMBOLS,
+    rateFallback,
+    now: asOf,
+  });
+  return netDepositsAt(deposits, asOf, 'USD');
+}
+
+export async function netDepositsUSD(prices: Record<string, number>, rateFallback: number, asOf: number): Promise<number> {
+  return netDepositsFromRecords(await loadLedgerRecords(), prices, rateFallback, asOf);
 }
 
 export async function computeAndInsertHistoryPoint(options: { manual?: boolean; note?: string } = {}) {
@@ -44,11 +98,7 @@ export async function computeAndInsertHistoryPoint(options: { manual?: boolean; 
   const brlUsdRate = savedRate ?? 1;
   const realizedFromSells = computeRealizedFromSales(trades, SYMBOLS, brlUsdRate, prices).totalUsd;
 
-  const {
-    total,
-    investedNet,
-    unrealized: p,
-  } = computeValuation({
+  const { total } = computeValuation({
     trades,
     prices,
     cash,
@@ -58,6 +108,9 @@ export async function computeAndInsertHistoryPoint(options: { manual?: boolean; 
     symbols: SYMBOLS,
     requirePrices: true,
   });
+  // i: net deposits, each at the rate of its own day; p: total P/L, currency effect included (FU-1).
+  const investedNet = await netDepositsUSD(prices, brlUsdRate, Date.now());
+  const p = total - investedNet;
 
   const last: any = await get('SELECT * FROM portfolio_snapshots ORDER BY ts DESC LIMIT 1');
   const now = Date.now();
@@ -123,11 +176,7 @@ export async function recomputeHistoryAt(ts: number) {
 
   const savedRate = requireBrlRate(prices['BRLUSD'], trades, [cash.cashReais, interestBRLMonthsTotal]);
   const brlUsdRate = savedRate ?? 1;
-  const {
-    total,
-    investedNet,
-    unrealized: p,
-  } = computeValuation({
+  const { total } = computeValuation({
     trades,
     prices,
     lotFallbackPrices: {},
@@ -138,6 +187,8 @@ export async function recomputeHistoryAt(ts: number) {
     symbols: SYMBOLS,
     requirePrices: true,
   });
+  const investedNet = await netDepositsUSD(prices, brlUsdRate, ts);
+  const p = total - investedNet;
 
   return {
     t: new Date(ts).toISOString(),

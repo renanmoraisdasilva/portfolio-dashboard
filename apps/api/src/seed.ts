@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { get, init, runSync, transaction } from './db';
+import { interestRecordedAt } from './services/interestDates';
 
-type SeedInterest = { month?: string; amount?: number };
+type SeedInterest = { month?: string; amount?: number; created_at?: number };
 type SeedSnapshot = {
   id?: string;
   t?: string;
@@ -77,7 +78,7 @@ async function seed(filePath: string): Promise<void> {
         interest.month,
         'BRL',
         interest.amount ?? 0,
-        now,
+        interestRecordedAt(interest.month, interest.created_at, now),
       ]);
     }
     for (const interest of data.interestDollarsMonths ?? []) {
@@ -85,7 +86,7 @@ async function seed(filePath: string): Promise<void> {
         interest.month,
         'USD',
         interest.amount ?? 0,
-        now,
+        interestRecordedAt(interest.month, interest.created_at, now),
       ]);
     }
 

@@ -16,7 +16,8 @@
     "db:migrate": "ts-node src/dbMigrate.ts",
     "seed:local": "ts-node src/seed.ts ../../fixtures/portfolio_data.json",
     "db:generate": "drizzle-kit generate",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "history:rebase": "ts-node src/rebaseHistory.ts"
   },
   "dependencies": {
     "@opentelemetry/api": "^1.10.0",

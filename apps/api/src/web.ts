@@ -4,6 +4,7 @@ dotenv.config();
 import type { Server } from 'node:http';
 import { init, close as closeDatabase } from './db';
 import { createApp, mountWebRoutes } from './app';
+import { backfillFxRates } from './services/fxRates';
 
 const PORT = process.env.PORT ? parseInt(process.env.PORT) : 3000;
 
@@ -38,6 +39,15 @@ function installShutdownHandlers(server: Server): void {
 
 export async function startWeb(): Promise<void> {
   await init();
+  // Date any record still without a BRL/USD rate from what is stored (FU-1). The worker upgrades
+  // these to PTAX once it has fetched it; a web-only process may never see the worker.
+  await backfillFxRates()
+    .then(
+      (r) =>
+        r.trades + r.cash + r.interest > 0 &&
+        console.log(`[fx] dated ${r.trades} trades, ${r.cash} cash entries, ${r.interest} interest months`),
+    )
+    .catch((err) => console.error('[fx] rate backfill at startup failed:', err));
 
   const app = createApp();
   mountWebRoutes(app);

@@ -4,12 +4,17 @@ import { cashRouter } from './cash';
 
 vi.mock('../db', () => ({ all: vi.fn(), get: vi.fn(), run: vi.fn() }));
 vi.mock('../services/historyManager', () => ({ computeAndInsertHistoryPoint: vi.fn().mockResolvedValue(undefined) }));
+vi.mock('../services/fxRates', () => ({
+  fxRateAt: vi.fn(async (ts: number) => ({ rate: ts < 250 ? 0.2 : 0.18, source: 'ptax' })),
+}));
 
 interface Row {
   id: string;
   currency: string;
   amount: number;
   ts: number;
+  fx_rate?: number;
+  fx_source?: string;
 }
 
 let cash: Row[];
@@ -50,7 +55,14 @@ beforeEach(() => {
   (run as unknown as ReturnType<typeof vi.fn>).mockImplementation((sql: string, params: Array<string | number>) => {
     if (/^DELETE/.test(sql)) cash = cash.filter((c) => c.id !== params[0]);
     if (/^INSERT/.test(sql))
-      cash.push({ id: String(params[0]), currency: String(params[1]), amount: Number(params[2]), ts: Number(params[4]) });
+      cash.push({
+        id: String(params[0]),
+        currency: String(params[1]),
+        amount: Number(params[2]),
+        ts: Number(params[4]),
+        fx_rate: params[5] as number,
+        fx_source: params[6] as string,
+      });
     return Promise.resolve();
   });
 });
@@ -105,6 +117,11 @@ describe('POST /entries', () => {
 
   test('a withdrawal the balance covers is accepted', async () => {
     expect((await call('post', '/entries', { currency: 'USD', amount: -200, ts: 300 })).status).toBe(201);
+  });
+
+  test('a new entry keeps the rate of its own date, not today’s (FU-1)', async () => {
+    await call('post', '/entries', { currency: 'BRL', amount: 500, ts: 240 });
+    expect(cash.find((c) => c.currency === 'BRL')).toMatchObject({ fx_rate: 0.2, fx_source: 'ptax' });
   });
 
   test('a back-dated withdrawal cannot take what later spending needs', async () => {

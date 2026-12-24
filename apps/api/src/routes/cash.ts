@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { fxRateAt } from '../services/fxRates';
 import { randomUUID } from 'node:crypto';
 import { formatMoney, lowestCashBalance } from '@portfolio-dashboard/shared';
 import { get, run, all } from '../db';
@@ -103,12 +104,16 @@ cashRouter.post('/entries', async (req: Request, res: Response) => {
         error: `Not enough ${currency} cash on that date: this would leave ${formatMoney(shortfall, currency)}`,
       });
     }
-    await run('INSERT INTO cash (id, currency, amount, description, ts) VALUES (?, ?, ?, ?, ?)', [
+    // The deposit keeps its dollar value from this day on, whatever the rate does later (FU-1).
+    const fx = await fxRateAt(entryTs);
+    await run('INSERT INTO cash (id, currency, amount, description, ts, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?, ?)', [
       id,
       currency,
       amount,
       description ?? '',
       entryTs,
+      fx?.rate ?? null,
+      fx?.source ?? null,
     ]);
     const row = await get('SELECT * FROM cash WHERE id = ?', [id]);
     const pos = await get(CASH_SUM_SQL);

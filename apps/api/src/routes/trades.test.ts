@@ -11,6 +11,17 @@ vi.mock('../db', () => ({
 }));
 vi.mock('../services/historyManager', () => ({ computeAndInsertHistoryPoint: vi.fn().mockResolvedValue(undefined) }));
 vi.mock('../services/priceFetcher', () => ({ refreshPrices: vi.fn().mockResolvedValue(undefined) }));
+// The rate on a date comes from fxRates (tested on its own); here it reads the same fixtures the
+// SQL fakes below do: the last quote at or before the time, else today's rate.
+vi.mock('../services/fxRates', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/fxRates')>()),
+  fxRateAt: vi.fn(async (ts: number) => {
+    if (rates.estimateOnly) return { rate: rates.estimateOnly, source: 'estimate' };
+    const tick = rates.ticks.filter((r) => r.ts <= ts).sort((x, y) => y.ts - x.ts)[0];
+    if (tick) return { rate: tick.price, source: 'tick' };
+    return rates.current === null ? null : { rate: rates.current, source: 'current' };
+  }),
+}));
 
 const mockedAll = all as unknown as ReturnType<typeof vi.fn>;
 const mockedGet = get as unknown as ReturnType<typeof vi.fn>;
@@ -24,6 +35,8 @@ interface StubCashRow {
   amount: number;
   description: string;
   ts: number;
+  fx_rate?: number | null;
+  fx_source?: string | null;
 }
 
 interface StubTradeRow {
@@ -34,10 +47,12 @@ interface StubTradeRow {
   price: number | null;
   time: string;
   cash_entry_id: string | null;
+  fx_rate?: number | null;
+  fx_source?: string | null;
 }
 
 let tables: { trades: StubTradeRow[]; cash: StubCashRow[] };
-let rates: { current: number | null; ticks: Array<{ price: number; ts: number }> };
+let rates: { current: number | null; ticks: Array<{ price: number; ts: number }>; estimateOnly?: number };
 
 type Bind = string | number | null;
 const binds = (params: unknown[]): Bind[] => params as Bind[];
@@ -66,6 +81,8 @@ function implementDb(): void {
         amount: at<number>(params, 2),
         description: at<string>(params, 3),
         ts: at<number>(params, 4),
+        fx_rate: at<number | null>(params, 5) ?? null,
+        fx_source: at<string | null>(params, 6) ?? null,
       });
       return;
     }
@@ -84,6 +101,8 @@ function implementDb(): void {
         price: at<number | null>(params, 4),
         time: at<string>(params, 5),
         cash_entry_id: at<string | null>(params, 6) ?? null,
+        fx_rate: at<number | null>(params, 7) ?? null,
+        fx_source: at<string | null>(params, 8) ?? null,
       });
       return;
     }
@@ -285,6 +304,9 @@ describe('POST /api/trades', () => {
       const { body } = await call('post', '/', { ...buy, time: '2026-01-15T12:00:00.000Z' });
 
       expect(body.cashEntry.amount).toBeCloseTo(-1_000); // US$100 at 0.1
+      // The trade and its cash entry both keep that rate (FU-1).
+      expect(body.trade.fx_rate).toBe(0.1);
+      expect(body.cashEntry.fx_rate).toBe(0.1);
     });
 
     test('the cash rule checks the BRL balance, converted', async () => {
@@ -306,6 +328,28 @@ describe('POST /api/trades', () => {
       expect(status).toBe(409);
       expect(body.error).toContain('No BRL/USD rate');
       expect(tables.trades).toHaveLength(0);
+    });
+
+    test('a rate from months away is never used to move money, only an estimate to date the trade', async () => {
+      // The only rate known is the nearest one, far from the trade's date: the bug was settling at it.
+      deposit(1_000);
+      rates.estimateOnly = 0.1;
+
+      const refused = await call('post', '/', buy);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error).toContain('Enter the amount actually paid');
+      expect(tables.trades).toHaveLength(0);
+
+      // With the amount actually paid there is nothing to convert, and that is the rate recorded.
+      const paid = await call('post', '/', { ...buy, cashAmount: 500 });
+      expect(paid.status).toBe(201);
+      expect(paid.body.trade).toMatchObject({ fx_rate: 0.2, fx_source: 'entered' });
+    });
+
+    test("today's rate does not settle a trade dated months ago", async () => {
+      deposit(1_000, Date.parse('2025-01-01T00:00:00.000Z'));
+      const { status } = await call('post', '/', { ...buy, time: '2025-06-01T12:00:00.000Z' });
+      expect(status).toBe(409);
     });
 
     test('the exact amount paid is what moves, whatever the rate', async () => {

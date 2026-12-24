@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import { run, all, runSync, transaction } from '../db';
+import { fxRateAt, interestFxTs } from '../services/fxRates';
 
 export const interestRouter = Router();
 
@@ -21,13 +22,17 @@ interestRouter.post('/months', async (req: Request, res: Response) => {
     const { month, amount, currency = 'BRL' } = req.body;
     if (!month || typeof amount !== 'number') return res.status(400).json({ error: 'month and amount required' });
     if (!['BRL', 'USD'].includes(currency as string)) return res.status(400).json({ error: 'currency must be BRL or USD' });
+    // Interest is dated at the end of the month it was earned in.
+    const fx = typeof month === 'string' ? await fxRateAt(interestFxTs(month)) : null;
     transaction(() => {
       runSync('DELETE FROM interest WHERE month = ? AND currency = ?', [month, currency]);
-      runSync('INSERT INTO interest (month, currency, amount, created_at) VALUES (?, ?, ?, ?)', [
+      runSync('INSERT INTO interest (month, currency, amount, created_at, fx_rate, fx_source) VALUES (?, ?, ?, ?, ?, ?)', [
         month,
         currency,
         amount,
         Date.now(),
+        fx?.rate ?? null,
+        fx?.source ?? null,
       ]);
     });
     res.status(201).json({ month, currency, amount });

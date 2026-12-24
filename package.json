@@ -29,6 +29,7 @@
     "seed:local": "npm run seed:local --workspace apps/api",
     "mock:prices": "node scripts/mock-prices.mjs",
     "audit:data": "node scripts/audit-data.mjs",
+    "history:rebase": "npm run history:rebase --workspace apps/api --",
     "db:generate": "npm run db:generate --workspace apps/api",
     "db:studio": "npm run db:studio --workspace apps/api",
     "lint": "npm run build --workspace packages/shared && eslint .",
