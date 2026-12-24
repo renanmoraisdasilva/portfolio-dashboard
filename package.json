@@ -56,7 +56,7 @@
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-vue": "^10.11.1",
     "gifenc": "^1.0.3",
-    "jsdom": "^25.0.1",
+    "jsdom": "^29.1.1",
     "openapi-typescript": "^7.13.0",
     "prettier": "^3.9.9",
     "sharp": "^0.35.5",
