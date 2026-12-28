@@ -246,6 +246,20 @@ describe('CashPanel — monthly interest', () => {
     expect(network.sent).toEqual([]);
   });
 
+  test('there is no 12-month cap: a 13th month stays in the list', async () => {
+    const months = Array.from({ length: 12 }, (_, i) => ({
+      month: `2025-${String(i + 1).padStart(2, '0')}`,
+      amount: 100 + i,
+    }));
+    const { store } = await mountPanel(ENTRIES, { months });
+
+    const message = await store.addInterestMonth('BRL', '2024-12', '50');
+
+    expect(message).toBeNull();
+    expect(store.interestReaisMonths).toHaveLength(13);
+    expect(store.interestReaisMonths.some((m) => m.month === '2024-12')).toBe(true);
+  });
+
   test('a BRL amount typed the Brazilian way is read correctly', async () => {
     const { wrapper } = await mountPanel();
     await wrapper.find('#interest-month').setValue('2026-03');

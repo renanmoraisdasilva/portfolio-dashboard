@@ -61,11 +61,6 @@ export function useCashflow(deps: CashflowDeps) {
     if (idx >= 0) list.value[idx].amount = amount;
     else list.value.push(currency === 'USD' ? { month, amount, currency: 'USD' } : { month, amount });
     list.value.sort((a, b) => b.month.localeCompare(a.month));
-    let truncated = false;
-    if (list.value.length > 12) {
-      list.value = list.value.slice(0, 12);
-      truncated = true;
-    }
     if (currency === 'BRL') interestMonthsCollapsed.value = false;
     else interestUSDMonthsCollapsed.value = false;
 
@@ -76,7 +71,7 @@ export function useCashflow(deps: CashflowDeps) {
       'POST',
       '/interest/months',
     );
-    return truncated ? 'Keeping only latest 12 months; oldest entry removed.' : null;
+    return null;
   }
 
   async function deleteInterestMonth(currency: Currency, month: string): Promise<void> {
