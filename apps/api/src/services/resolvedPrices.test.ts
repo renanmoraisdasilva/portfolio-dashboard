@@ -86,6 +86,19 @@ describe('resolvePrices', () => {
       expect(await resolvePrices()).toMatchObject({ brlUsdRate: 0.2, rateSource: 'live' });
     });
 
+    test('exposes USDBRL as the reciprocal quote, the reais price of a dollar', async () => {
+      cache = [{ symbol: 'BRLUSD', price: 0.2, ts: 5, meta: null }];
+      const resolved = await resolvePrices();
+      expect(resolved.prices.USDBRL).toBe(5);
+      expect(resolved.sources.USDBRL).toBe('live');
+    });
+
+    test('a live rate beats an older USDBRL trade price', async () => {
+      cache = [{ symbol: 'BRLUSD', price: 0.2, ts: 5, meta: null }];
+      trades = [{ symbol: 'USDBRL', price: 4.5, time: '2026-01-01T00:00:00.000Z' }];
+      expect((await resolvePrices()).prices.USDBRL).toBe(5);
+    });
+
     test('falls back to the last recorded rate', async () => {
       ticks = [{ symbol: 'BRLUSD', price: 0.19, ts: 4 }];
       snapshotRate = 0.18;

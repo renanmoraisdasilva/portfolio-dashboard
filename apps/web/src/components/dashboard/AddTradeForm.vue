@@ -8,8 +8,8 @@ const store = useDashboardStore();
 const { show } = useToast();
 const id = useId();
 
-/** The price is in the asset's currency; the total is in the currency of the cash that pays (or receives). */
-const priceCcy = computed(() => (store.isBRLAsset(store.formSymbol) ? 'R$' : 'US$'));
+/** A currency pair flips with the cash source; every other asset keeps its own currency. */
+const priceCcy = computed(() => (store.isBRLAsset(store.formTradeSymbol) ? 'R$' : 'US$'));
 const totalCcy = computed(() => (store.formCashSource === 'BRL' ? 'R$' : 'US$'));
 const selling = computed(() => store.formSide === 'sell');
 const cashSourceHint = computed(() =>
@@ -77,7 +77,7 @@ function pickAsset(symbol: string): void {
             :value="store.formSymbol"
             @change="pickAsset(($event.target as HTMLSelectElement).value)"
           >
-            <option v-for="s in store.symbolList" :key="s" :value="s">
+            <option v-for="s in store.symbolList.filter((s) => s !== 'USDBRL')" :key="s" :value="s">
               {{ assetName(s) ? `${s} · ${assetName(s)}` : s }}
             </option>
           </select>

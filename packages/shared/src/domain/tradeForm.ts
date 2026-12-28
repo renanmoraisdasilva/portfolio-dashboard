@@ -39,6 +39,19 @@ import { formatMoney, parseMoney, type Currency, type SymbolClassifier } from '.
 export type TradeSide = 'buy' | 'sell';
 export type CashSource = 'USD' | 'BRL';
 
+export const BRLUSD_PAIR = 'BRLUSD';
+export const USDBRL_PAIR = 'USDBRL';
+
+/**
+ * The symbol a currency-pair trade is stored under. Spending USD buys BRL
+ * (BRLUSD, quoted USD per BRL); spending BRL buys USD (USDBRL, quoted BRL per
+ * USD). A non-pair symbol is returned unchanged.
+ */
+export function currencyPairSymbol(symbol: string, cashSource: CashSource): string {
+  if (symbol !== BRLUSD_PAIR && symbol !== USDBRL_PAIR) return symbol;
+  return cashSource === 'BRL' ? USDBRL_PAIR : BRLUSD_PAIR;
+}
+
 /** Price metadata the server ships alongside a quote (`<symbol>_meta`). */
 export interface TradePriceMeta {
   readonly priceBRL?: number;

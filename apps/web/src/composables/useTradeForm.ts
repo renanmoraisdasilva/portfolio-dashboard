@@ -8,6 +8,7 @@ import {
   computeTotal,
   conversionNeedsRate,
   convertCashInput,
+  currencyPairSymbol,
   displayPriceFromSpot,
   editTradeField,
   formatMoney,
@@ -72,6 +73,12 @@ export function useTradeForm(deps: TradeFormDeps) {
   const formCashSource = computed<CashSource>(() =>
     formCashSources.value.includes(chosenCashSource.value) ? chosenCashSource.value : formCashSources.value[0],
   );
+  /**
+   * The symbol the trade is actually stored under. A currency pair flips its
+   * quote side with the cash source: USD cash buys BRL (BRLUSD); BRL cash buys
+   * USD (USDBRL), priced in reais. Every other symbol is unchanged.
+   */
+  const tradeSymbol = computed(() => currencyPairSymbol(formSymbol.value, formCashSource.value));
   const qtyInput = ref('');
   const priceInput = ref('');
   const tradeDate = ref('');
@@ -92,15 +99,18 @@ export function useTradeForm(deps: TradeFormDeps) {
    * one copy of this arithmetic, shared with the simulator's form.
    */
   const formCtx = computed<TradeFormContext>(() => ({
-    symbol: formSymbol.value,
+    symbol: tradeSymbol.value,
     side: formSide.value,
     cashSource: formCashSource.value,
     classifier: deps.classifier(),
     brlUsdRate: deps.brlUsdRate(),
     cashUsd: deps.cashUsd(),
     cashBrl: deps.cashBrl(),
-    positionQty: deps.positionQty(formSymbol.value),
+    positionQty: deps.positionQty(tradeSymbol.value),
   }));
+
+  const formatQuote = (symbol: string, price: number): string =>
+    deps.classifier().isCurrencyPair(symbol) ? String(+price.toFixed(6)) : price.toFixed(2);
 
   /**
    * The price being typed, or the symbol's market quote when the field is
@@ -114,7 +124,7 @@ export function useTradeForm(deps: TradeFormDeps) {
     if (typed > 0) return typed;
     // A price typed as zero is zero. Only an empty field falls back to the quote.
     if (priceInput.value.trim()) return 0;
-    const s = formSymbol.value;
+    const s = tradeSymbol.value;
     return displayPriceFromSpot(deps.prices()[s] ?? 0, s, deps.classifier(), deps.brlUsdRate(), deps.priceMeta()) ?? 0;
   });
 
@@ -180,12 +190,12 @@ export function useTradeForm(deps: TradeFormDeps) {
   }
 
   function syncPriceToSymbol(): void {
-    const s = formSymbol.value;
+    const s = tradeSymbol.value;
     // Always resync, for every symbol: leaving a USD asset's price field
     // alone kept the previous symbol's quote in it, and the total was then
     // computed from a price that belonged to a different asset.
     const spot = displayPriceFromSpot(deps.prices()[s] ?? 0, s, deps.classifier(), deps.brlUsdRate(), deps.priceMeta());
-    priceInput.value = spot !== null && spot > 0 ? spot.toFixed(2) : '';
+    priceInput.value = spot !== null && spot > 0 ? formatQuote(s, spot) : '';
     editedFields = editedFields.filter((f) => f === 'qty');
     totalInput.value = totalFromQty();
     qtyPct.value = pctFromQty(parsedQty.value);
@@ -200,9 +210,31 @@ export function useTradeForm(deps: TradeFormDeps) {
   function setCashSource(source: CashSource): void {
     const previous = formCashSource.value;
     if (source === previous || !formCashSources.value.includes(source)) return;
+    const previousSymbol = tradeSymbol.value;
     chosenCashSource.value = source;
-    if (totalInput.value) totalInput.value = convertCashInput(totalInput.value, previous, source, deps.brlUsdRate());
-    qtyPct.value = pctFromQty(parsedQty.value);
+    const nextSymbol = tradeSymbol.value;
+    const rate = deps.brlUsdRate();
+
+    if (previousSymbol !== nextSymbol) {
+      // A currency pair changes direction with the cash source: the base unit
+      // and the quote swap. Keep the economic amount, converting the quantity
+      // to the new base and re-quoting the price in the new currency.
+      const qty = parseFloat(qtyInput.value);
+      if (qtyInput.value.trim() && Number.isFinite(qty) && rate > 0) {
+        const converted = previous === 'BRL' ? qty / rate : qty * rate;
+        qtyInput.value = String(+converted.toFixed(8));
+      }
+      const typedPrice = priceInput.value.trim() ? parseFloat(priceInput.value) : null;
+      if (editedFields.includes('price') && typedPrice !== null && typedPrice > 0) {
+        priceInput.value = formatQuote(nextSymbol, 1 / typedPrice);
+      } else {
+        const spot = displayPriceFromSpot(deps.prices()[nextSymbol] ?? 0, nextSymbol, deps.classifier(), rate, deps.priceMeta());
+        priceInput.value = spot !== null && spot > 0 ? formatQuote(nextSymbol, spot) : '';
+      }
+    }
+
+    if (totalInput.value) totalInput.value = convertCashInput(totalInput.value, previous, source, rate);
+    qtyPct.value = pctFromQty(parseFloat(qtyInput.value) || 0);
   }
 
   /** The exact amount leaving the balance, when it is a different currency from the price. */
@@ -223,7 +255,7 @@ export function useTradeForm(deps: TradeFormDeps) {
 
   function resolvedTradePrice(): number | null {
     const typed = priceInput.value ? parseFloat(priceInput.value) : null;
-    const s = formSymbol.value;
+    const s = tradeSymbol.value;
     const prices = deps.prices();
     const rate = deps.brlUsdRate();
     if (deps.classifier().isBRLBond(s)) {
@@ -279,6 +311,7 @@ export function useTradeForm(deps: TradeFormDeps) {
   return {
     formSide,
     formSymbol,
+    formTradeSymbol: tradeSymbol,
     formCashSource,
     formCashSources,
     qtyInput,

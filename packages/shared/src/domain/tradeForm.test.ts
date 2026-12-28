@@ -11,6 +11,7 @@ import {
   computeTradeAmounts,
   conversionNeedsRate,
   convertCashInput,
+  currencyPairSymbol,
   displayCurrencyOf,
   displayPriceFromSpot,
   formatDisplayPrice,
@@ -44,6 +45,27 @@ function ctx(overrides: Partial<TradeFormContext> = {}): TradeFormContext {
     ...overrides,
   };
 }
+
+describe('currency pair direction', () => {
+  test('the cash source picks which side of BRL/USD is traded', () => {
+    expect(currencyPairSymbol('BRLUSD', 'USD')).toBe('BRLUSD');
+    expect(currencyPairSymbol('BRLUSD', 'BRL')).toBe('USDBRL');
+    expect(currencyPairSymbol('USDBRL', 'BRL')).toBe('USDBRL');
+    expect(currencyPairSymbol('USDBRL', 'USD')).toBe('BRLUSD');
+    expect(currencyPairSymbol('BTC', 'BRL')).toBe('BTC');
+  });
+
+  test('a currency pair can be settled from either balance', () => {
+    const pairClassifier = createSymbolClassifier({
+      BRLUSD: { type: 'currency' },
+      USDBRL: { type: 'currency', denominatedInBRL: true },
+    });
+    expect(pairClassifier.cashSourcesFor('BRLUSD')).toEqual(['USD', 'BRL']);
+    expect(pairClassifier.cashSourcesFor('USDBRL')).toEqual(['BRL']);
+    expect(pairClassifier.isCurrencyPair('BRLUSD')).toBe(true);
+    expect(pairClassifier.isCurrencyPair('BTC')).toBe(false);
+  });
+});
 
 describe('the display currency', () => {
   test('is USD for a USD symbol and BRL for a BRL one, bond or not', () => {

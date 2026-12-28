@@ -129,6 +129,7 @@ export const useDashboardStore = defineStore(
     const {
       formSide,
       formSymbol,
+      formTradeSymbol,
       formCashSource,
       formCashSources,
       qtyInput,
@@ -300,9 +301,11 @@ export const useDashboardStore = defineStore(
 
       const time = resolvedTradeTime();
       if (!time) return { ok: false, message: 'The trade date cannot be in the future' };
+      // A currency pair stores its direction under the matching symbol.
+      const symbol = formTradeSymbol.value;
 
       const trade: DashboardTrade = {
-        symbol: formSymbol.value,
+        symbol,
         side: formSide.value,
         qty,
         price,
@@ -604,6 +607,7 @@ export const useDashboardStore = defineStore(
       loading,
       formSide,
       formSymbol,
+      formTradeSymbol,
       formCashSource,
       formCashSources,
       qtyInput,

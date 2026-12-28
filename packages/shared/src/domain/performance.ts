@@ -467,10 +467,10 @@ export interface ContributionRow {
  * the FX effect (the rest), so price performance and currency luck stay apart.
  */
 export function computeContribution(input: ContributionInput): ContributionRow[] {
-  const { isBRLNonBond } = createSymbolClassifier(input.symbols);
+  const { isBRLNonBond, isCurrencyPair } = createSymbolClassifier(input.symbols);
   const bySymbol = new Map<string, ContributionTrade[]>();
   for (const t of input.trades) {
-    if (t.symbol === 'BRLUSD' || !isFiniteNumber(t.ts)) continue;
+    if (isCurrencyPair(t.symbol) || !isFiniteNumber(t.ts)) continue;
     const list = bySymbol.get(t.symbol) ?? [];
     list.push(t);
     bySymbol.set(t.symbol, list);

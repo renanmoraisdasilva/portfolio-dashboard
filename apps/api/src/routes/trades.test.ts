@@ -404,6 +404,25 @@ describe('POST /api/trades', () => {
     });
   });
 
+  test('a BRL to USD trade is stored as USDBRL and moves the BRL balance', async () => {
+    tables.cash.push({ id: 'manual-brl', currency: 'BRL', amount: 2_000, description: 'Opening balance', ts: 1 });
+
+    const { status, body } = await call('post', '/', {
+      symbol: 'USDBRL',
+      side: 'buy',
+      qty: 100,
+      price: 5,
+      cashSource: 'BRL',
+    });
+
+    expect(status).toBe(201);
+    expect(body.trade).toMatchObject({ symbol: 'USDBRL', qty: 100, price: 5 });
+    expect(body.cashEntry.currency).toBe('BRL');
+    expect(body.cashEntry.amount).toBeCloseTo(-500);
+    expect(cashTotal('BRL')).toBeCloseTo(1_500);
+    expect(cashTotal('USD')).toBe(5_000);
+  });
+
   test('a currency mismatch is a 409, which is what the client is documented to handle', async () => {
     const { status, body } = await call('post', '/', {
       symbol: 'BOVA11',

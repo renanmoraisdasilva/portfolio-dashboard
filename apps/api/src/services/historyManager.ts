@@ -76,6 +76,7 @@ export async function computeAndInsertHistoryPoint(options: { manual?: boolean; 
   const priceRows: any[] = await all('SELECT symbol, price FROM price_cache');
   const prices: Record<string, number> = {};
   for (const r of priceRows) prices[r.symbol] = r.price;
+  if (prices.BRLUSD > 0 && !(prices.USDBRL > 0)) prices.USDBRL = 1 / prices.BRLUSD;
 
   const trades: any[] = await all('SELECT * FROM trades ORDER BY time ASC');
   const cashRow: any = await get(`
@@ -153,6 +154,7 @@ export async function recomputeHistoryAt(ts: number) {
 
   const prices: Record<string, number> = {};
   for (const r of tickRows) prices[r.symbol] = r.price;
+  if (prices.BRLUSD > 0 && !(prices.USDBRL > 0)) prices.USDBRL = 1 / prices.BRLUSD;
 
   const cashRow: any = await get(
     `

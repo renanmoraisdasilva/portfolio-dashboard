@@ -77,9 +77,19 @@ export async function resolvePrices(): Promise<ResolvedPrices> {
   if (resolved.prices.BRLUSD > 0) {
     resolved.brlUsdRate = resolved.prices.BRLUSD;
     resolved.rateSource = resolved.sources.BRLUSD === 'live' ? 'live' : 'history';
+    // USDBRL is the reciprocal quote, the reais price of one dollar.
+    const rank = { live: 3, history: 2, trade: 1 } as const;
+    const brlSource = resolved.sources.BRLUSD;
+    const usdSource = resolved.sources.USDBRL;
+    if (!(resolved.prices.USDBRL > 0) || rank[brlSource] > (usdSource ? rank[usdSource] : 0)) {
+      set('USDBRL', 1 / resolved.prices.BRLUSD, resolved.timestamps.BRLUSD, brlSource);
+    }
   } else if (snapshot?.brlusd_rate) {
     resolved.brlUsdRate = snapshot.brlusd_rate;
     resolved.rateSource = 'snapshot';
+    if (!(resolved.prices.USDBRL > 0)) {
+      set('USDBRL', 1 / snapshot.brlusd_rate, null, 'history');
+    }
   }
   return resolved;
 }

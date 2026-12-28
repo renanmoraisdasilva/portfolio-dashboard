@@ -17,17 +17,23 @@ export interface SymbolClassifier {
   isBRLAsset(this: void, symbol: string): boolean;
   isBRLNonBond(this: void, symbol: string): boolean;
   isBRLBond(this: void, symbol: string): boolean;
+  isCurrencyPair(this: void, symbol: string): boolean;
   /** The balances a trade in this asset can settle against. The first is the default. */
   cashSourcesFor(this: void, symbol: string): Currency[];
 }
 
 export function createSymbolClassifier(symbols: SymbolMap): SymbolClassifier {
   const isBRLAsset = (symbol: string): boolean => !!symbols[symbol]?.denominatedInBRL;
+  const isCurrencyPair = (symbol: string): boolean => symbols[symbol]?.type === 'currency';
   return {
     isBRLAsset,
     isBRLNonBond: (symbol) => isBRLAsset(symbol) && symbols[symbol]?.type !== 'bond',
     isBRLBond: (symbol) => isBRLAsset(symbol) && symbols[symbol]?.type === 'bond',
-    cashSourcesFor: (symbol) => (symbols[symbol]?.type === 'crypto' ? ['USD', 'BRL'] : isBRLAsset(symbol) ? ['BRL'] : ['USD']),
+    isCurrencyPair,
+    cashSourcesFor: (symbol) => {
+      if (isCurrencyPair(symbol)) return isBRLAsset(symbol) ? ['BRL'] : ['USD', 'BRL'];
+      return symbols[symbol]?.type === 'crypto' ? ['USD', 'BRL'] : isBRLAsset(symbol) ? ['BRL'] : ['USD'];
+    },
   };
 }
 

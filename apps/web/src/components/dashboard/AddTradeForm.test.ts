@@ -20,6 +20,7 @@ const SYMBOLS = {
   BTC: { id: 'BTC', name: 'Bitcoin', type: 'crypto' },
   SPY: { id: 'SPY', name: 'S&P 500 ETF', type: 'stock' },
   BRLUSD: { id: 'BRLUSD', name: 'BRL to USD', type: 'currency' },
+  USDBRL: { id: 'USDBRL', name: 'USD to BRL', type: 'currency', denominatedInBRL: true },
   BOVA11: { id: 'BOVA11', name: 'Ibovespa', type: 'stock', denominatedInBRL: true },
 };
 
@@ -29,7 +30,10 @@ function routes(): StubRoute[] {
       match: (p) => p === '/api/config/symbols',
       body: { all: Object.keys(SYMBOLS), detailed: SYMBOLS, currencies: ['BRLUSD'] },
     },
-    { match: (p) => p === '/api/prices', body: { BTC: 64_002, SPY: 500, BOVA11: 169.27, BRLUSD: 0.196 } },
+    {
+      match: (p) => p === '/api/prices',
+      body: { BTC: 64_002, SPY: 500, BOVA11: 169.27, BRLUSD: 0.196, USDBRL: 1 / 0.196 },
+    },
     {
       match: (p) => p === '/api/portfolio/valuation',
       body: {
@@ -616,6 +620,42 @@ describe('AddTradeForm — cash source', () => {
     expect(store.formSide).toBe('sell');
     expect(findChip(wrapper, 'Sell').classes()).toContain('on');
     expect(findChip(wrapper, 'Buy').classes()).not.toContain('on');
+  });
+
+  test('BRLUSD reverses into USDBRL when paid from R$, and the fields switch to reais', async () => {
+    const { store, wrapper } = await mountForm();
+    await wrapper.find('select').setValue('BRLUSD');
+
+    expect(store.formTradeSymbol).toBe('BRLUSD');
+    expect(priceLabel(wrapper)).toBe('US$');
+    expect(wrapper.find<HTMLInputElement>('input[placeholder="0.00"]').element.value).toBe('0.196');
+
+    await findChip(wrapper, 'BRL').trigger('click');
+
+    expect(store.formCashSource).toBe('BRL');
+    expect(store.formTradeSymbol).toBe('USDBRL');
+    expect(priceLabel(wrapper)).toBe('R$');
+    expect(totalCurrency(wrapper)).toBe('R$');
+    expect(wrapper.find<HTMLInputElement>('input[placeholder="0.00"]').element.value).toBe('5.102041');
+  });
+
+  test('toggling a currency pair keeps the economic amount and quantity in step', async () => {
+    const { store, wrapper } = await mountForm();
+    await wrapper.find('select').setValue('BRLUSD');
+    await wrapper.find('input[placeholder="0.0000"]').setValue('1000');
+
+    expect(store.totalInput).toBe(formatMoney(196, 'USD'));
+
+    await findChip(wrapper, 'BRL').trigger('click');
+
+    expect(Number(store.qtyInput)).toBeCloseTo(196, 6);
+    expect(store.priceInput).toBe('5.102041');
+    expect(store.totalInput).toBe(formatMoney(1_000, 'BRL'));
+
+    await findChip(wrapper, 'USD').trigger('click');
+    expect(Number(store.qtyInput)).toBeCloseTo(1_000, 6);
+    expect(store.priceInput).toBe('0.196');
+    expect(store.totalInput).toBe(formatMoney(196, 'USD'));
   });
 
   test('the slider and the quantity field are inverses on a BRL asset', async () => {

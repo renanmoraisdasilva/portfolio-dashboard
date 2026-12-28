@@ -169,7 +169,7 @@ export function readLedgerFlows(
   };
 
   const trades = input.trades
-    .filter((t) => t.symbol !== 'BRLUSD' && Number.isFinite(Date.parse(t.time)))
+    .filter((t) => Number.isFinite(Date.parse(t.time)))
     .slice()
     .sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
   const cashById = new Map(input.cash.map((c) => [c.id, c]));

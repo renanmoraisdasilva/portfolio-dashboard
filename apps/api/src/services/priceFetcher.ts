@@ -211,6 +211,13 @@ export async function refreshPrices(force = false) {
             if (!(rate > 0)) throw new Error(`Invalid BRL/USD rate: ${rate}`);
             await run('INSERT OR REPLACE INTO price_cache (symbol, price, ts, meta) VALUES (?, ?, ?, ?)', [c, rate, now, null]);
             await appendPriceTick(c, rate, now, 'exchangerate');
+            await run('INSERT OR REPLACE INTO price_cache (symbol, price, ts, meta) VALUES (?, ?, ?, ?)', [
+              'USDBRL',
+              1 / rate,
+              now,
+              null,
+            ]);
+            await appendPriceTick('USDBRL', 1 / rate, now, 'exchangerate');
           }
         }
       } catch (e) {

@@ -83,6 +83,16 @@ export const SYMBOLS: Record<string, SymbolConfig> = {
     historicalFallbacks: ['USDBRL=X'],
     type: 'currency',
   },
+  USDBRL: {
+    id: 'USDBRL',
+    name: 'USD to BRL',
+    yahooTicker: 'USDBRL=X',
+    historicalFallbacks: ['USDBRL=X'],
+    type: 'currency',
+    denominatedInBRL: true,
+    assetClass: 'other',
+    exposureCurrency: 'USD',
+  },
   BOVA11: {
     id: 'BOVA11',
     name: 'Bovespa ETF',

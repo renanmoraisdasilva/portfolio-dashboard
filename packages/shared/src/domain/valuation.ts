@@ -124,7 +124,7 @@ export function computeRealizedFromSales(
 
 export function computeValuation(input: ValuationInput): ValuationResult {
   const { prices, cash, interest, brlUsdRate, symbols, priceMeta = {} } = input;
-  const { isBRLNonBond, isBRLBond } = createSymbolClassifier(symbols);
+  const { isBRLNonBond, isBRLBond, isCurrencyPair } = createSymbolClassifier(symbols);
   const rate = brlUsdRate || 1;
 
   const lots = createPortfolioCalculator(symbols).replayFIFOLots(
@@ -174,7 +174,7 @@ export function computeValuation(input: ValuationInput): ValuationResult {
   const unrealized = total - invested;
   const unrealizedPct = invested > 0 ? (unrealized / invested) * 100 : 0;
 
-  const tickerSymbols = symbols_.filter((s) => s !== 'BRLUSD');
+  const tickerSymbols = symbols_.filter((s) => !isCurrencyPair(s));
   const tickerValue = sum(tickerSymbols.map((s) => toUSD(s, nativeValue(s))));
   const investedPct = total > 0 ? (tickerValue / total) * 100 : 0;
 

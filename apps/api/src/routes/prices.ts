@@ -20,6 +20,10 @@ pricesRouter.get('/', async (req: Request, res: Response) => {
       obj.BRLUSD = brlUsdRate;
       obj.BRLUSD_meta = { estimatedFrom: 'history' };
     }
+    if (obj.USDBRL === undefined && brlUsdRate) {
+      obj.USDBRL = 1 / brlUsdRate;
+      obj.USDBRL_meta = { estimatedFrom: 'history' };
+    }
     obj.cacheTTLms = STALE_AFTER_MS;
     res.json(obj);
   } catch (err) {
